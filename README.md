@@ -1,6 +1,6 @@
 # Redmi Note 11T Pro 扬声器音效 v1.1
 
-![Redmi Note 11T Pro 扬声器音效 v1.1](docs/promo-banner.png)
+![Redmi Note 11T Pro 扬声器音效 v1.1](docs/promo-banner.jpg)
 
 专为 **Redmi Note 11T Pro / Pro+（`xaga`）** 打造的 KernelSU / APatch / Magisk 全局双扬声学精校与杜比增强模块。**系统级常驻免后台**，仅对内置双扬声器生效，插蓝牙 / USB / 3.5 mm 耳机与通话自动避让，完整刷机包约 `230 KB`。
 
