@@ -12,8 +12,10 @@ DISABLED="$D/native_disabled"
 EC="$D/engine.conf"
 STAGE="/dev/xaga_spkeq_stage"
 XML_ORIG="/vendor/etc/audio_effects.xml"
+[ -f "$XML_ORIG" ] || [ ! -f "/odm/etc/audio_effects.xml" ] || XML_ORIG="/odm/etc/audio_effects.xml"
 FX_DIR="/vendor/lib64/soundfx"
 DAX_ORIG="/vendor/etc/dolby/dax-default.xml"
+[ -f "$DAX_ORIG" ] || [ ! -f "/odm/etc/dolby/dax-default.xml" ] || DAX_ORIG="/odm/etc/dolby/dax-default.xml"
 DAX_ENH_SRC="$MODDIR/dax-default-enhanced.xml"
 DAX_EXPECTED_SHA="62d55d87e0666d77b0a8ad619af5ca0bbd4a34a9e706322764e7eb78cbd2cb01"
 BASELINE_CONF="$D/baseline.conf"
@@ -40,7 +42,7 @@ if [ ! -f "$SO_SRC" ]; then
   exit 0
 fi
 
-# 0) 杜比原厂 dax-default.xml 基线自检（在任何挂载前校验真实原厂文件，防止系统更新后盲套旧补偿）
+# 0) 杜比 dax-default.xml 基线自检（兼容官改/移植/类原生 ROM：匹配 A14 指纹或合法 DAX3 v3 结构均放行挂载）
 umount -l "$DAX_ORIG" 2>/dev/null || true
 SDK_VER="$(getprop ro.build.version.sdk 2>/dev/null | tr -dc '0-9')"
 [ -n "$SDK_VER" ] || SDK_VER="0"
@@ -48,8 +50,14 @@ DAX_SHA=""
 BASELINE_STATUS="missing"
 if [ -f "$DAX_ORIG" ]; then
   DAX_SHA="$(sha256sum "$DAX_ORIG" 2>/dev/null | awk '{print $1}')"
-  if [ "$DAX_SHA" = "$DAX_EXPECTED_SHA" ] && [ "$SDK_VER" = "34" ]; then
-    BASELINE_STATUS="ok"
+  if [ "$DAX_SHA" = "$DAX_EXPECTED_SHA" ]; then
+    if [ "$SDK_VER" = "34" ]; then
+      BASELINE_STATUS="ok"
+    else
+      BASELINE_STATUS="ok_sdk_diff"
+    fi
+  elif grep -q '<device_data' "$DAX_ORIG" 2>/dev/null && grep -Eq 'format_version[^>]*major="3"' "$DAX_ORIG" 2>/dev/null; then
+    BASELINE_STATUS="compat"
   else
     BASELINE_STATUS="changed"
   fi
@@ -143,9 +151,10 @@ else
   chmod 0755 "$STAGE/mirror" 2>/dev/null
   chmod 0644 "$STAGE/mirror"/*.so 2>/dev/null
   chcon u:object_r:vendor_file:s0 "$STAGE/mirror" "$STAGE/mirror"/*.so 2>/dev/null || true
-  if [ -s "$STAGE/mirror/libswdap.so" ] && [ -s "$STAGE/mirror/libspkeq.so" ] && mount --bind "$STAGE/mirror" "$FX_DIR" 2>/dev/null; then
+  so_cnt=$(ls "$STAGE/mirror"/*.so 2>/dev/null | wc -l | tr -dc '0-9')
+  if [ "${so_cnt:-0}" -ge 2 ] && [ -s "$STAGE/mirror/libspkeq.so" ] && mount --bind "$STAGE/mirror" "$FX_DIR" 2>/dev/null; then
     FX_MOUNTED=1
-    log "OK: tmpfs-mirror mounted on $FX_DIR"
+    log "OK: tmpfs-mirror mounted on $FX_DIR (so_cnt=$so_cnt)"
   fi
 fi
 
@@ -196,8 +205,8 @@ else
   exit 0
 fi
 
-# 3) 无损挂载外放增强版 dax-default.xml（严格门禁：仅当 A14 原厂基线一致且未关闭 dax_enhance 时挂载；蓝牙/耳机节点原厂不动）
-if [ "$BASELINE_STATUS" = "ok" ] && [ "$DAX_ENH_ENABLED" -eq 1 ] && [ -s "$DAX_ENH_SRC" ]; then
+# 3) 无损挂载外放增强版 dax-default.xml（A14 原厂匹配、跨版本原厂 vendor 或合法 DAX3 v3 官改/移植包均放行；蓝牙/耳机原厂不动）
+if { [ "$BASELINE_STATUS" = "ok" ] || [ "$BASELINE_STATUS" = "ok_sdk_diff" ] || [ "$BASELINE_STATUS" = "compat" ]; } && [ "$DAX_ENH_ENABLED" -eq 1 ] && [ -s "$DAX_ENH_SRC" ]; then
   DAX_NEW="$STAGE/dax-default.xml"
   if cp -f "$DAX_ENH_SRC" "$DAX_NEW" 2>/dev/null; then
     chown 0:0 "$DAX_NEW" 2>/dev/null

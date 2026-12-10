@@ -6,7 +6,7 @@ SKIPUNZIP=0
 
 ui_print " "
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-ui_print "  Redmi Note 11T Pro (xaga) 扬声器音效 · v1.0"
+ui_print "  Redmi Note 11T Pro (xaga) 扬声器音效 · v1.1"
 ui_print "  1012H 顶扬 + 1216 底扬 · 杜比 DAP 串联精校"
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 ui_print " "
@@ -29,7 +29,7 @@ rm -f "$CONF_DIR/native_boot_pending" "$CONF_DIR/native_disabled"
 
 if [ ! -f "$CONF_DIR/engine.conf" ]; then
   cat > "$CONF_DIR/engine.conf" <<'EOF'
-# Redmi Note 11T Pro (xaga) 扬声器音效 v1.0 配置（修改后实时无爆音生效，推荐在 WebUI 中调整）
+# Redmi Note 11T Pro (xaga) 扬声器音效 v1.1 配置（修改后实时无爆音生效，推荐在 WebUI 中调整）
 # 底层引擎: auto=原生低延迟优先(1.5ms，串联于原厂杜比 DAP 之后) | fft=兼容模式
 engine_mode=auto
 
@@ -43,7 +43,7 @@ drive=1
 vbass=20
 
 # 横屏立体声拓宽（0..100%，原生引擎生效，竖屏自动收回）
-width=45
+width=50
 
 # 人声分离与防刺耳: 1=开 | 0=关
 mbc=1
@@ -75,6 +75,12 @@ smooth_custom=1
 
 # 应用专属音效自动切换: 1=开 | 0=关
 app_auto=1
+
+# 通知栏实时状态常驻显示: 1=开 | 0=关
+notify_status=1
+
+# 无损挂载外放增强版 dax-default.xml（仅改扬声器，蓝牙/耳机原厂不动，重启生效）: 1=开 | 0=关
+dax_enhance=1
 
 # 三频快捷微调（-6.0 .. +6.0 dB）
 bass_trim=0.0

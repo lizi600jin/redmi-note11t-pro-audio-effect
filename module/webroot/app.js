@@ -2467,8 +2467,8 @@
     setRange('slTreble', 'valTreble', st.trebleTrim || 0, ' dB', false);
     setRange('slHpf', 'valHpf', st.hpfHz != null ? st.hpfHz : 115, ' Hz', true);
 
-    var vb = (st.vbass != null) ? Number(st.vbass) : 50;
-    var wd = (st.width != null) ? Number(st.width) : 60;
+    var vb = (st.vbass != null) ? Number(st.vbass) : 20;
+    var wd = (st.width != null) ? Number(st.width) : 50;
     if (document.activeElement !== $('slVbass')) $('slVbass').value = vb;
     if (document.activeElement !== $('slWidth')) $('slWidth').value = wd;
     paintRange($('slVbass'));
@@ -2510,19 +2510,15 @@
     if ($('swDaxEnhance')) $('swDaxEnhance').checked = st.daxEnhance !== false;
     $('swAllDev').checked = !!bundle.allDevices;
 
-    // v1.1 原厂杜比基线自检告警条
-    var bl = st.baseline || {};
+    // v1.1 原厂杜比基线自检告警条（ok / ok_sdk_diff / compat 均已正常挂载，仅不兼容格式弹提示）
+    var blInfo = st.baseline || {};
     var blWarn = $('baselineWarn');
     if (blWarn) {
-      var badBl = (bl.status === 'changed' || bl.status === 'missing');
+      var badBl = (blInfo.status === 'changed');
       blWarn.classList.toggle('hidden', !badBl);
       if (badBl) {
-        $('baselineWarnTitle').textContent = bl.status === 'missing'
-          ? '未找到原厂杜比配置文件'
-          : '检测到系统原厂杜比基线已变动';
-        $('baselineWarnDesc').textContent = bl.status === 'missing'
-          ? '系统缺少 /vendor/etc/dolby/dax-default.xml，已自动跳过底层增强挂载，仅保留安全 EQ。'
-          : ('当前 SDK ' + (bl.sdk || '?') + ' 的 dax-default.xml 与 Android 14 基线指纹不一致，已自动跳过底层增强挂载，建议先复核原厂曲线。');
+        $('baselineWarnTitle').textContent = '检测到杜比配置格式不兼容';
+        $('baselineWarnDesc').textContent = '当前 SDK ' + (blInfo.sdk || '?') + ' 的 dax-default.xml 非 DAX3 v3 结构，已自动跳过底层杜比增强挂载；自研 1.5 ms 音效引擎仍正常生效。';
       }
     }
 
@@ -2536,9 +2532,9 @@
         : (db.dsOn ? ('已开启 · ' + (dbProfNames[db.profile] || db.profileName || ('模式 ' + db.profile))) : '已关闭');
     }
     if ($('dolbySub')) {
-      $('dolbySub').textContent = (bl.daxEnhanced ? '底层增强已挂载 · ' : '')
+      $('dolbySub').textContent = (blInfo.daxEnhanced ? '底层增强已挂载 · ' : '')
         + (db.version ? (db.version + ' · ') : '')
-        + '仅优化外放，蓝牙/耳机保持原厂';
+        + (!dbAvail && blInfo.status === 'missing' ? '当前 ROM 未集成杜比，自研 1.5 ms 引擎独立生效' : '仅优化外放，蓝牙/耳机保持原厂');
     }
     if ($('swDolbyOn')) {
       $('swDolbyOn').disabled = !dbAvail;
@@ -2566,12 +2562,16 @@
     if ($('stDolby')) {
       $('stDolby').textContent = !dbAvail ? '未连接'
         : ((db.dsOn ? '开 · ' : '关 · ') + (dbProfNames[db.profile] || db.profileName || ('#' + db.profile))
-           + (bl.daxEnhanced ? ' (增强)' : ''));
+           + (blInfo.daxEnhanced ? ' (增强)' : ''));
     }
     if ($('stBaseline')) {
-      $('stBaseline').textContent = bl.status === 'ok'
-        ? ('A14 匹配 (SDK ' + (bl.sdk || '34') + ')')
-        : (bl.status === 'changed' ? '已变动' : (bl.status === 'missing' ? '缺失' : '未知'));
+      var sdkTxt = blInfo.sdk ? (' (SDK ' + blInfo.sdk + ')') : '';
+      $('stBaseline').textContent = blInfo.status === 'ok'
+        ? ('A14 原厂匹配' + sdkTxt)
+        : (blInfo.status === 'ok_sdk_diff' ? ('原厂指纹匹配' + sdkTxt)
+        : (blInfo.status === 'compat' ? ('DAX3 兼容挂载' + sdkTxt)
+        : (blInfo.status === 'changed' ? ('格式不兼容' + sdkTxt)
+        : (blInfo.status === 'missing' ? '无杜比配置' : '未知'))));
     }
 
     var pa = st.pa || {};

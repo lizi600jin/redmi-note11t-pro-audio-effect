@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # ==============================================================================
-# spkeq —— Redmi Note 11T Pro (xaga) 扬声器音效 v1.0 统一控制接口（供 WebUI / action.sh / 终端调用）
+# spkeq —— Redmi Note 11T Pro (xaga) 扬声器音效 v1.1 统一控制接口（供 WebUI / action.sh / 终端调用）
 # ==============================================================================
 MODDIR="${0%/*}"
 case "$MODDIR" in
@@ -33,7 +33,7 @@ eq_pids() {
 
 write_default_engine_conf() {
   cat > "$EC" <<'EOF'
-# Redmi Note 11T Pro (xaga) 扬声器音效 v1.0 引擎配置（修改后实时无爆音生效）
+# Redmi Note 11T Pro (xaga) 扬声器音效 v1.1 引擎配置（修改后实时无爆音生效）
 # 底层引擎: auto=原生1.5ms时域引擎优先(异常自动回退) | fft=兼容模式
 engine_mode=auto
 
@@ -698,14 +698,14 @@ case "$cmd" in
     : > "$MBC"
     printf 'auto\n' > "$LIM"
     start_service
-    echo "OK reset to xaga v1.0 defaults"
+    echo "OK reset to xaga v1.1 defaults"
     ;;
   logs)
     n="${1:-40}"
     [ -f "$LOG" ] && tail -n "$n" "$LOG" || echo "(no logs)"
     ;;
   *)
-    echo "spkeq xaga v1.0 — get | status | set K V | set-multi K=V... | preset NAME | slot-create/rename/save/delete | app-set/del | apps | apps-refresh | toggle | master on|off | all-devices 0|1 | pa-reset | native-reset | restart | reset | logs [N]"
+    echo "spkeq xaga v1.1 — get | status | set K V | set-multi K=V... | preset NAME | slot-create/rename/save/delete | app-set/del | apps | apps-refresh | toggle | master on|off | all-devices 0|1 | pa-reset | native-reset | restart | reset | logs [N]"
     exit 1
     ;;
 esac

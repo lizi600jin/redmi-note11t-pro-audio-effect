@@ -1559,7 +1559,15 @@ public class DynEqService {
             try {
                 File out = new File(NATIVE_PARAMS_PATH);
                 File parent = out.getParentFile();
-                if (parent == null || !parent.isDirectory()) {
+                if (parent == null) {
+                    lastError = "no_vendor_audio_dir";
+                    return false;
+                }
+                if (!parent.isDirectory()) {
+                    parent.mkdirs();
+                    try { android.system.Os.chmod(parent.getAbsolutePath(), 0755); } catch (Throwable ignored) {}
+                }
+                if (!parent.isDirectory()) {
                     lastError = "no_vendor_audio_dir";
                     return false;
                 }
@@ -2857,6 +2865,14 @@ public class DynEqService {
                     pb.redirectErrorStream(true);
                     Process p = pb.start();
                     p.waitFor();
+                } catch (Throwable ignored) {}
+                try {
+                    Object nm = getNotificationManager();
+                    if (nm != null) {
+                        Method mCancel = nm.getClass().getMethod("cancelNotificationWithTag",
+                                String.class, String.class, String.class, int.class, int.class);
+                        mCancel.invoke(nm, "com.android.shell", "com.android.shell", TAG, SHELL_NOTIF_ID, 0);
+                    }
                 } catch (Throwable ignored) {}
             }, "spkeq-notify-off");
             t.setDaemon(true);

@@ -161,9 +161,12 @@ html.theme-anim, html.theme-anim body {
 
 .topbar h1 {
   margin: 0;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .pill-ver {
   font-size: 10.5px;
@@ -174,6 +177,8 @@ html.theme-anim, html.theme-anim body {
   border: 1px solid var(--border);
   color: var(--text-2);
   font-family: ui-monospace, Menlo, monospace;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .status-sub {
   margin-top: 2px;
@@ -346,18 +351,21 @@ html.theme-anim, html.theme-anim body {
   display: flex;
   align-items: center;
   gap: 5px;
+  flex: 1 1 auto;
   min-width: 0;
   flex-wrap: nowrap;
+  overflow: hidden;
 }
 .gt-label {
   color: var(--text-3);
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .gt-select {
   height: 27px;
-  padding: 0 8px;
+  padding: 0 7px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: var(--surface-2);
@@ -365,10 +373,15 @@ html.theme-anim, html.theme-anim body {
   font-size: 11px;
   font-weight: 600;
   outline: none;
+  min-width: 0;
+  flex: 0 1 156px;
+  max-width: 156px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .gt-pill {
   height: 27px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: transparent;
@@ -377,6 +390,7 @@ html.theme-anim, html.theme-anim body {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .gt-pill.active {
@@ -1978,6 +1992,21 @@ body.modal-open { overflow: hidden; }
 .dolby-mini-sw .opt-desc {
   font-size: 10.5px;
   margin-top: 1px;
+}
+@media (max-width: 400px) {
+  .topbar { gap: 6px; }
+  .brand-row { gap: 5px; }
+  .topbar h1 { font-size: 15.5px; }
+  .pill-ver { font-size: 10px; padding: 1px 5px; }
+  .top-actions { gap: 4px; }
+  .icon-btn { width: 30px; height: 30px; font-size: 13px; }
+  .ab-btn { height: 30px; padding: 0 8px; font-size: 11px; }
+  .power-btn { height: 30px; padding: 0 10px; font-size: 11px; }
+  .graph-toolbar { gap: 5px; }
+  .gt-left { gap: 4px; }
+  .gt-select { flex-basis: 120px; max-width: 120px; padding: 0 6px; font-size: 10.5px; }
+  .gt-pill { padding: 0 7px; font-size: 10.5px; }
+  .saved-badge { font-size: 10.5px; }
 }
 @media (max-width: 360px) {
   .dolby-pair { grid-template-columns: 1fr; }
