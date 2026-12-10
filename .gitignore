@@ -1,0 +1,8 @@
+*.zip
+build/
+out/
+*.dex
+*.class
+module/lib64/
+.DS_Store
+_tmp_*

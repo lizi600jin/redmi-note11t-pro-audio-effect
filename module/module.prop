@@ -1,0 +1,6 @@
+id=xaga_spk_eq
+name=Redmi Note 11T Pro 扬声器音效
+version=v1.1
+versionCode=110
+author=600斤的立子
+description=Redmi Note 11T Pro (xaga) 双扬全局音效与杜比全功能增强模块，基于原厂杜比 DAP 串联 + 无损外放增强基线，支持 1012H/1216 高音量柔化、通话旁路、杜比实时总控与通知栏状态常驻。
