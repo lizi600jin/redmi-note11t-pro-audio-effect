@@ -101,6 +101,10 @@
     bridgeForm: null,
     data: null,
     preset: 'dolby_plus',
+    hpPreset: 'hp_custom',
+    hpConfText: '',
+    benchScene: 'spk', // 'spk' = 外放调音台 | 'hp' = 耳机纯净 EQ 调音台
+    benchSceneInited: false,
     abComparing: false,
     wbTab: 'peq',
 
@@ -176,7 +180,8 @@
   }
 
   function isSlotPreset(p) { return typeof p === 'string' && p.indexOf('slot:') === 0 && p.length > 5; }
-  function isCustomPreset(p) { return p === 'custom' || isSlotPreset(p); }
+  function isCustomPreset(p) { return p === 'custom' || p === 'hp_custom' || isSlotPreset(p); }
+  function activeBenchPreset() { return state.benchScene === 'hp' ? state.hpPreset : state.preset; }
   function slotIdOf(p) { return isSlotPreset(p) ? p.slice(5) : null; }
   function findSlot(id) {
     for (var i = 0; i < state.slots.length; i++) {
@@ -187,6 +192,7 @@
   function getPresetLabel(p) {
     if (p === 'bypass') return '原厂直出';
     if (p === 'custom') return '经典自定义';
+    if (p === 'hp_custom') return '耳机独立槽';
     for (var i = 0; i < BUILTIN_PRESETS.length; i++) {
       if (BUILTIN_PRESETS[i].id === p) return BUILTIN_PRESETS[i].name;
     }
@@ -574,18 +580,68 @@
     return 100;
   }
 
+  function parseRawCurveText(txt) {
+    var pts = [];
+    var hasPeq = false;
+    var meta = { preamp: 0, bal: 0, limiter: null, mbcCount: 0 };
+    var lines = String(txt || '').split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i].trim();
+      if (!ln) continue;
+      if (ln.indexOf('#@') === 0) {
+        var kv = ln.slice(2).trim().split(/\s+/);
+        if (kv.length >= 2) {
+          var k = kv[0].toLowerCase();
+          if (k === 'preamp' || k === 'loudness') meta.preamp = parseFloat(kv[1]) || 0;
+          else if (k === 'bal' || k === 'balance') meta.bal = parseFloat(kv[1]) || 0;
+          else if (k === 'limiter') meta.limiter = kv.slice(1).join(' ');
+          else if (k === 'mbc') meta.mbcCount++;
+        }
+        continue;
+      }
+      if (ln.charAt(0) === '#') continue;
+      if (/^Filter\s+\d+\s*:/i.test(ln)) { hasPeq = true; break; }
+      var parts = ln.split(':');
+      if (parts.length >= 3 && parts[2].trim()) { hasPeq = true; break; }
+      if (parts.length >= 2) {
+        var f = parseFloat(parts[0].trim());
+        var g = parseFloat(parts[1].trim());
+        if (isFinite(f) && isFinite(g) && f >= 15 && f <= 24000) {
+          pts.push({ f: f, g: Math.max(-24, Math.min(15, g)) });
+        }
+      }
+    }
+    if (hasPeq || pts.length < 21) return null;
+    pts.sort(function (a, b) { return a.f - b.f; });
+    return { pts: pts.slice(0, 256), meta: meta };
+  }
+
   function loadNodesForPreset(presetKey, force) {
     if (!isCustomPreset(presetKey)) return;
-    if (!force && state.loadedSlotKey === presetKey && state.nodes.length > 0) return;
+    if (!force && state.loadedSlotKey === presetKey && (state.nodes.length > 0 || (state.rawCurve && state.rawCurve.length > 0))) return;
     var raw = '';
     if (isSlotPreset(presetKey)) {
       var s = findSlot(slotIdOf(presetKey));
       raw = s ? (s.conf || '') : '';
+    } else if (presetKey === 'hp_custom') {
+      raw = state.hpConfText || '';
     } else {
       raw = state.legacyConf || '';
     }
-    var parsed = parseEqText(raw);
-    state.nodes = parsed.length ? parsed : make12BandFlat();
+    var rawParsed = parseRawCurveText(raw);
+    if (rawParsed) {
+      state.isRawCurve = true;
+      state.rawCurve = rawParsed.pts;
+      state.rawCurveMeta = rawParsed.meta;
+      state.nodes = [];
+      state.editingCustom = false;
+    } else {
+      state.isRawCurve = false;
+      state.rawCurve = [];
+      state.rawCurveMeta = null;
+      var parsed = parseEqText(raw);
+      state.nodes = parsed.length ? parsed : make12BandFlat();
+    }
     state.selIdx = 0;
     state.loadedSlotKey = presetKey;
     resetHistory();
@@ -710,7 +766,7 @@
     return pre + post;
   }
   function isCustomEditing() {
-    return isCustomPreset(state.preset) && state.editingCustom;
+    return isCustomPreset(activeBenchPreset()) && state.editingCustom;
   }
   function evalCustomNetDb(nodes, f, speakerMode, st) {
     var s = st || {};
@@ -751,7 +807,7 @@
   var LOG_MIN = Math.log10(F_MIN), LOG_MAX = Math.log10(F_MAX);
 
   function dbRange() {
-    var isStock = (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port');
+    var isStock = (state.benchScene !== 'hp') && (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port');
     if (isStock && state.stackView) return { min: -20, max: 12, ticks: [-18, -12, -6, 0, 6, 12] };
     return { min: -16, max: 12, ticks: [-12, -6, 0, 6, 12] };
   }
@@ -790,14 +846,16 @@
   ];
 
   function syncLegendUi() {
+    var isHpBench = (state.benchScene === 'hp');
     var isEditing = isCustomEditing();
-    var hasRef = state.refCurve !== 'none';
-    var isStock = (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port');
+    var hasRef = isHpBench || state.refCurve !== 'none';
+    var isStock = !isHpBench && (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port');
     var st = (state.data && state.data.status) || {};
 
     $('btnStackView').classList.toggle('hidden', !isStock);
     $('btnStackView').classList.toggle('active', isStock && state.stackView);
     $('btnLegendShow').classList.toggle('active', state.legendVisible);
+    if ($('selRefCurve')) $('selRefCurve').classList.toggle('hidden', isHpBench);
 
     $('lgRefItem').classList.toggle('hidden', !hasRef);
     $('lgRefItem').classList.toggle('muted', !state.showRef);
@@ -806,15 +864,17 @@
     $('lgRefBotItem').classList.toggle('hidden', !isStock);
     $('lgRefBotItem').classList.toggle('muted', !state.showRefBot);
 
-    var isExt = !!st.externalRoute;
-    var showBotOption = !isEditing && !isExt && st.asym !== false;
+    var isExt = isHpBench || !!st.externalRoute;
+    var showBotOption = !isHpBench && !isEditing && !isExt && st.asym !== false;
     $('lgBotItem').classList.toggle('hidden', !showBotOption);
     $('lgBotItem').classList.toggle('muted', !state.showBot);
 
     if (isStock && state.stackView) {
       $('lgMainText').textContent = isEditing ? '叠加目标' : (showBotOption ? '叠加 (1012H)' : '叠加总响应');
     } else {
-      $('lgMainText').textContent = isEditing ? '目标 EQ' : (isExt ? '耳机纯净 EQ' : (showBotOption ? '1012H 校准' : '当前音效'));
+      $('lgMainText').textContent = isHpBench
+        ? (isEditing ? '耳机纯净 EQ' : '耳机纯净 EQ')
+        : (isEditing ? '目标 EQ' : (isExt ? '耳机纯净 EQ' : (showBotOption ? '1012H 校准' : '当前音效')));
     }
     $('floatLegend').classList.toggle('hidden', !state.legendVisible);
   }
@@ -913,11 +973,12 @@
     ctx.clip();
 
     var denseF = getDenseFreqs();
-    var isStockRef = (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port');
+    var isHpBench = (state.benchScene === 'hp');
+    var isStockRef = !isHpBench && (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port');
     var stackOn = isStockRef && state.stackView;
 
-    // 4) 可选对照曲线（原厂音乐/通用：独立上下扬双线；或平直 0dB）
-    if (state.refCurve === 'flat' && state.showRef) {
+    // 4) 可选对照曲线（耳机模式默认 0dB 平直基准；外放模式支持原厂上下扬双线）
+    if ((isHpBench || state.refCurve === 'flat') && state.showRef) {
       ctx.save();
       var y0 = yOf(0, g);
       ctx.beginPath();
@@ -962,7 +1023,8 @@
       }
     }
 
-    var isCustom = isCustomPreset(state.preset);
+    var benchKey = activeBenchPreset();
+    var isCustom = isCustomPreset(benchKey);
     var isEditing = isCustomEditing();
     var st = (state.data && state.data.status) || null;
 
@@ -1052,7 +1114,43 @@
       return;
     }
 
-    // ---- 查看模式（内置预设 & 已保存锁定的自定义槽位）：绘制实时双扬校准净频响 ----
+    // ---- 查看模式（内置预设 & 已保存锁定的自定义/耳机槽位） ----
+    if (isHpBench || (isCustom && state.isRawCurve && state.rawCurve && state.rawCurve.length > 0)) {
+      ctx.beginPath();
+      if (state.isRawCurve && state.rawCurve && state.rawCurve.length > 0) {
+        // 1:1 逐点绘制 FlowMix / AutoEQ 127 段原版直通曲线（完整保留 20Hz-20kHz 所有波峰波谷）
+        for (var rI = 0; rI < state.rawCurve.length; rI++) {
+          var rxp = xOf(state.rawCurve[rI].f, g);
+          var ryp = yOf(state.rawCurve[rI].g, g);
+          if (rI === 0) ctx.moveTo(rxp, ryp); else ctx.lineTo(rxp, ryp);
+        }
+      } else {
+        for (var hpI = 0; hpI < denseF.length; hpI++) {
+          var hpV = state.nodes.length ? evalAllNodes(state.nodes, denseF[hpI]) : 0;
+          var hpx = xOf(denseF[hpI], g);
+          var hpy = yOf(hpV, g);
+          if (hpI === 0) ctx.moveTo(hpx, hpy); else ctx.lineTo(hpx, hpy);
+        }
+      }
+      ctx.strokeStyle = cMain;
+      ctx.lineWidth = 2.1;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      var gradHp = ctx.createLinearGradient(0, PAD.t, 0, PAD.t + g.ph);
+      gradHp.addColorStop(0, cMainFill);
+      gradHp.addColorStop(0.65, cMainFillMid);
+      gradHp.addColorStop(1, 'rgba(0,0,0,0)');
+      var endX = (state.isRawCurve && state.rawCurve.length) ? xOf(state.rawCurve[state.rawCurve.length - 1].f, g) : xOf(F_MAX, g);
+      var startX = (state.isRawCurve && state.rawCurve.length) ? xOf(state.rawCurve[0].f, g) : xOf(F_MIN, g);
+      ctx.lineTo(endX, yOf(0, g));
+      ctx.lineTo(startX, yOf(0, g));
+      ctx.closePath();
+      ctx.fillStyle = gradHp;
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
     var freqs = (st && st.plotFreqs) ? st.plotFreqs : null;
     var cTop = (st && st.curveTop) ? st.curveTop : null;
     var cBotArr = (st && st.curveBot) ? st.curveBot : null;
@@ -1123,7 +1221,7 @@
 
   function findHitNode(pos) {
     var g = canvasGeom();
-    var stackOn = (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port') && state.stackView;
+    var stackOn = (state.benchScene !== 'hp') && (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port') && state.stackView;
     var best = -1, bestD = 28;
     for (var i = 0; i < state.nodes.length; i++) {
       var n = state.nodes[i];
@@ -1178,7 +1276,7 @@
     e.preventDefault();
     var pos = pointerPos(e);
     var g = canvasGeom();
-    var stackOn = (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port') && state.stackView;
+    var stackOn = (state.benchScene !== 'hp') && (state.refCurve === 'dolby_land' || state.refCurve === 'dolby_port') && state.stackView;
     var nd = state.nodes[state.draggingIdx];
     nd.f = Math.max(20, Math.min(20000, Math.round(fOf(pos.x, g))));
     if (nd.t !== 'HP' && nd.t !== 'LP') {
@@ -1681,8 +1779,8 @@
   async function saveNodesNow() {
     clearTimeout(state.saveTimer);
     state.saveTimer = null;
-    if (!state.nodes.length || !isCustomPreset(state.preset)) return;
-    var targetKey = state.preset;
+    var targetKey = activeBenchPreset();
+    if (!state.nodes.length || !isCustomPreset(targetKey)) return;
     var confTxt = serializeNodesConf(state.nodes);
     if (document.activeElement !== $('txtIo')) {
       $('txtIo').value = serializeNodesApo(state.nodes);
@@ -1693,6 +1791,7 @@
       var slotObj = findSlot(sid);
       if (slotObj) slotObj.conf = confTxt;
       renderSlotGrid();
+      renderHpSlotStrip();
       if (!state.bin) {
         $('saveBadge').textContent = '预览已保存';
         return;
@@ -1706,6 +1805,25 @@
       } else {
         $('saveBadge').textContent = '写入失败';
         showToast('保存槽位曲线失败', 'err');
+      }
+      return;
+    }
+
+    if (targetKey === 'hp_custom') {
+      state.hpConfText = confTxt;
+      if (!state.bin) {
+        $('saveBadge').textContent = '预览生效';
+        return;
+      }
+      state.holdPollUntil = Date.now() + 1400;
+      $('saveBadge').textContent = '写入中…';
+      var rh = await spkeq('set-hp-conf-b64 "' + toBase64(confTxt) + '"');
+      if (rh.code === 0 && rh.stdout.indexOf('OK') === 0) {
+        $('saveBadge').textContent = '已永久生效';
+        setTimeout(function () { refresh(false); }, 550);
+      } else {
+        $('saveBadge').textContent = '写入失败';
+        showToast('保存耳机 PEQ 失败', 'err');
       }
       return;
     }
@@ -1727,23 +1845,117 @@
     }
   }
 
+  async function selectHpPreset(key, label) {
+    if (state.saveTimer) await saveNodesNow();
+    state.hpPreset = key;
+    state.editingCustom = false;
+    state.loadedSlotKey = null;
+    loadNodesForPreset(key, true);
+    renderWorkbench();
+    renderSlotGrid();
+    drawCanvas();
+    if (!state.bin) {
+      showToast('耳机纯净 EQ 已切换：' + (label || getPresetLabel(key)) + '（预览）');
+      return;
+    }
+    state.holdPollUntil = Date.now() + 1600;
+    var r = await spkeq('set-multi hp_preset=' + key + ' hp_eq_on=1');
+    if (r.code === 0) {
+      showToast('耳机纯净 EQ 已切换并启用：' + (label || getPresetLabel(key)));
+      setTimeout(function () { refresh(false); }, 500);
+    } else {
+      showToast('切换耳机槽位失败', 'err');
+    }
+  }
+
+  function renderHpSlotStrip() {
+    var strip = $('hpSlotStrip');
+    if (!strip) return;
+    var isHp = (state.benchScene === 'hp');
+    strip.classList.toggle('hidden', !isHp);
+    if (!isHp) return;
+    strip.innerHTML = '';
+
+    if (state.hpPreset === 'hp_custom') {
+      var leg = document.createElement('button');
+      leg.type = 'button';
+      leg.className = 'hp-slot-pill active';
+      leg.textContent = '耳机默认槽';
+      leg.addEventListener('click', function () { selectHpPreset('hp_custom', '耳机默认槽'); });
+      strip.appendChild(leg);
+    }
+
+    state.slots.forEach(function (s) {
+      var key = 'slot:' + s.id;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hp-slot-pill' + (state.hpPreset === key ? ' active' : '');
+      btn.textContent = s.name;
+      btn.addEventListener('click', function () { selectHpPreset(key, s.name); });
+      strip.appendChild(btn);
+    });
+
+    if (state.slots.length < MAX_SLOTS) {
+      var add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'hp-slot-pill add';
+      add.textContent = '+ 新建耳机槽位 (' + state.slots.length + '/' + MAX_SLOTS + ')';
+      add.addEventListener('click', function () { openSlotModal('create', null, 'flat', ''); });
+      strip.appendChild(add);
+    }
+  }
+
   function renderWorkbench() {
-    var isCustom = isCustomPreset(state.preset);
+    var isHp = (state.benchScene === 'hp');
+    var benchKey = activeBenchPreset();
+    var isCustom = isCustomPreset(benchKey);
     var isEditing = isCustom && state.editingCustom;
-    var isSlot = isSlotPreset(state.preset);
+    var isSlot = isSlotPreset(benchKey);
     var st = (state.data && state.data.status) || {};
-    var curName = getPresetLabel(state.preset);
+    var curName = getPresetLabel(benchKey);
+
+    if ($('segBenchScene')) setSeg('segBenchScene', state.benchScene);
+    if ($('benchSceneTag')) {
+      $('benchSceneTag').className = 'bench-scene-tag' + (isHp ? ' hp' : '');
+      $('benchSceneTag').textContent = isHp
+        ? (st.hpEqOn ? '纯净 EQ · 零外放算法' : '纯净 EQ · 当前暂停')
+        : '双扬 1012H + 1216';
+    }
+    renderHpSlotStrip();
+
+    if (isCustom && state.loadedSlotKey !== benchKey) loadNodesForPreset(benchKey, true);
+    var isRaw = isCustom && !!state.isRawCurve && state.rawCurve && state.rawCurve.length > 0;
+    if (isRaw) isEditing = false;
 
     $('customWorkbench').classList.toggle('hidden', !isEditing);
     $('canvasStage').style.touchAction = isEditing ? 'none' : 'pan-y';
-    $('btnCopyToCustom').classList.toggle('hidden', isCustom);
+    $('btnCopyToCustom').classList.toggle('hidden', isCustom || isHp);
     $('btnEditCustom').classList.toggle('hidden', !isCustom || isEditing);
     $('btnSaveCustom').classList.toggle('hidden', !isEditing);
     $('btnUndo').classList.toggle('hidden', !isEditing);
     $('btnRedo').classList.toggle('hidden', !isEditing);
     $('graphTitle').textContent = curName;
 
-    if (isEditing) {
+    if (isRaw) {
+      var rMin = 99, rMax = -99;
+      for (var ri = 0; ri < state.rawCurve.length; ri++) {
+        if (state.rawCurve[ri].g < rMin) rMin = state.rawCurve[ri].g;
+        if (state.rawCurve[ri].g > rMax) rMax = state.rawCurve[ri].g;
+      }
+      var metaParts = [state.rawCurve.length + ' 段 1:1 原版直通'];
+      metaParts.push(rMin.toFixed(1) + ' ~ ' + (rMax >= 0 ? '+' : '') + rMax.toFixed(1) + ' dB');
+      if (state.rawCurveMeta && Math.abs(state.rawCurveMeta.preamp) > 0.01) {
+        metaParts.push('Preamp ' + (state.rawCurveMeta.preamp > 0 ? '+' : '') + state.rawCurveMeta.preamp.toFixed(1) + 'dB');
+      }
+      if (state.rawCurveMeta && state.rawCurveMeta.limiter) {
+        metaParts.push('Lim ' + state.rawCurveMeta.limiter);
+      }
+      $('graphHint').textContent = metaParts.join(' · ') + '（零拟合无损直通）';
+    } else if (isHp) {
+      $('graphHint').textContent = isEditing
+        ? '耳机纯净 EQ 编辑中 · 零外放校准/虚拟低音/压缩干扰，拖点实时生效'
+        : ('纯净直通曲线 · 仅对蓝牙/有线耳机生效' + (st.hpEqOn ? '（已开启）' : '（当前已关闭开关）'));
+    } else if (isEditing) {
       if (st.activeAppPkg && st.activeAppTarget !== state.preset) {
         $('graphHint').textContent = '编辑中 · 当前正由「' + (st.activeAppLabel || st.activeAppPkg) + '」专属规则接管';
       } else {
@@ -1764,25 +1976,25 @@
       $('graphHint').textContent = '系统级常驻生效，免后台 · 插耳机自动避让';
     }
 
-    if (isCustom && !state.nodes.length) loadNodesForPreset(state.preset, true);
+    if (isCustom && state.loadedSlotKey !== benchKey) loadNodesForPreset(benchKey, true);
     if (!isEditing) {
       closeFilterMenu();
       return;
     }
 
-    $('slotBarTag').textContent = isSlot ? '自定义槽位' : '经典配置';
+    $('slotBarTag').textContent = isHp ? '耳机纯净槽' : (isSlot ? '自定义槽位' : '经典配置');
     $('slotBarName').textContent = curName;
     $('btnSlotRename').classList.toggle('hidden', !isSlot);
     $('btnSlotDelete').classList.toggle('hidden', !isSlot);
     $('btnSlotSaveAs').classList.toggle('hidden', isSlot);
 
     var delBtn = $('btnSlotDelete');
-    var curSid = slotIdOf(state.preset);
+    var curSid = slotIdOf(benchKey);
     var confirming = isSlot && state.delSlotPendingId === curSid;
     delBtn.classList.toggle('confirm', confirming);
     delBtn.textContent = confirming ? '确认删除？' : '删除';
 
-    if (!state.nodes.length) loadNodesForPreset(state.preset, true);
+    if (!state.nodes.length) loadNodesForPreset(benchKey, true);
     if (state.selIdx >= state.nodes.length) state.selIdx = 0;
 
     syncUndoButtons();
@@ -1816,25 +2028,33 @@
 
     state.slots.forEach(function (s) {
       var key = 'slot:' + s.id;
-      var isAct = (state.preset === key);
+      var isSpkAct = (state.preset === key);
+      var isHpAct = (state.hpPreset === key);
+      var isBenchAct = (state.benchScene === 'hp') ? isHpAct : isSpkAct;
       var card = document.createElement('button');
       card.type = 'button';
-      card.className = 'slot-card' + (isAct ? ' active' : '');
+      card.className = 'slot-card' + (isBenchAct ? ' active' : '');
       card.setAttribute('data-slot', s.id);
 
       var top = document.createElement('div'); top.className = 'p-top';
       var nm = document.createElement('span'); nm.className = 'p-name'; nm.textContent = s.name;
       top.appendChild(nm);
-      if (isAct) {
-        var tg = document.createElement('span'); tg.className = 'p-tag custom'; tg.textContent = '使用中';
+      if (isSpkAct || isHpAct) {
+        var tg = document.createElement('span'); tg.className = 'p-tag custom';
+        tg.textContent = (isSpkAct && isHpAct) ? '双场景' : (isHpAct ? '耳机 EQ' : '外放中');
         top.appendChild(tg);
       }
       var desc = document.createElement('div'); desc.className = 'p-desc';
-      var parsed = parseEqText(s.conf);
-      var onCnt = parsed.filter(function (x) { return x.on !== false; }).length;
-      desc.textContent = parsed.length > 0
-        ? (onCnt + ' / ' + parsed.length + ' 段启用 · ' + (isAct ? (state.editingCustom ? '编辑中' : '已锁定，点上方编辑') : '点选切换'))
-        : ('平直曲线 · ' + (isAct ? (state.editingCustom ? '编辑中' : '点上方编辑调音') : '点选切换'));
+      var rawParsed = parseRawCurveText(s.conf);
+      if (rawParsed) {
+        desc.textContent = rawParsed.pts.length + ' 段 1:1 原版直通 · ' + (isBenchAct ? '当前生效' : '点选切换');
+      } else {
+        var parsed = parseEqText(s.conf);
+        var onCnt = parsed.filter(function (x) { return x.on !== false; }).length;
+        desc.textContent = parsed.length > 0
+          ? (onCnt + ' / ' + parsed.length + ' 段启用 · ' + (isBenchAct ? (state.editingCustom ? '编辑中' : '当前生效，点上方编辑') : '点选切换'))
+          : ('平直曲线 · ' + (isBenchAct ? (state.editingCustom ? '编辑中' : '点上方编辑调音') : '点选切换'));
+      }
 
       card.appendChild(top);
       card.appendChild(desc);
@@ -1859,20 +2079,30 @@
   }
 
   function highlightPresetCards() {
+    var isHp = (state.benchScene === 'hp');
     var cards = $('presetGrid').querySelectorAll('.p-card');
     for (var i = 0; i < cards.length; i++) {
-      cards[i].classList.toggle('active', cards[i].getAttribute('data-preset') === state.preset);
+      cards[i].classList.toggle('active', !isHp && cards[i].getAttribute('data-preset') === state.preset);
     }
     renderSlotGrid();
   }
 
   function selectPreset(presetKey, label) {
+    if (state.benchScene === 'hp' && isSlotPreset(presetKey)) {
+      selectHpPreset(presetKey, label);
+      return;
+    }
     if (state.saveTimer) saveNodesNow();
+    state.benchScene = 'spk';
+    state.isRawCurve = false;
+    state.rawCurve = [];
+    state.rawCurveMeta = null;
     state.delSlotPendingId = null;
     clearTimeout(state.delSlotTimer);
     closeFilterMenu();
     if (presetKey !== state.preset) state.editingCustom = false;
     state.preset = presetKey;
+    state.loadedSlotKey = null;
     if (isCustomPreset(presetKey)) loadNodesForPreset(presetKey, true);
     highlightPresetCards();
     renderWorkbench();
@@ -1951,13 +2181,14 @@
     var confTxt = serializeNodesConf(initNodes);
     var finalName = name || ('自定义 ' + (state.slots.length + 1));
 
+    var isHpCreate = (state.benchScene === 'hp');
     if (!state.bin) {
       var nid = 's' + (++state.previewSlotSeq);
       state.slots.push({ id: nid, name: finalName, conf: confTxt });
-      state.preset = 'slot:' + nid;
+      if (isHpCreate) state.hpPreset = 'slot:' + nid; else state.preset = 'slot:' + nid;
       state.nodes = initNodes;
       state.selIdx = 0;
-      state.loadedSlotKey = state.preset;
+      state.loadedSlotKey = 'slot:' + nid;
       state.editingCustom = true;
       resetHistory();
       closeModal('slotModal');
@@ -1968,19 +2199,19 @@
     }
 
     state.holdPollUntil = Date.now() + 1800;
-    var rc = await spkeq('slot-create "' + toBase64(finalName) + '" "' + toBase64(confTxt) + '"');
+    var rc = await spkeq('slot-create "' + toBase64(finalName) + '" "' + toBase64(confTxt) + '"' + (isHpCreate ? ' hp_preset' : ''));
     if (rc.code === 0 && rc.stdout.indexOf('OK ') === 0) {
       var createdId = rc.stdout.trim().split(/\s+/)[1];
       state.slots.push({ id: createdId, name: finalName, conf: confTxt });
-      state.preset = 'slot:' + createdId;
+      if (isHpCreate) state.hpPreset = 'slot:' + createdId; else state.preset = 'slot:' + createdId;
       state.nodes = initNodes;
       state.selIdx = 0;
-      state.loadedSlotKey = state.preset;
+      state.loadedSlotKey = 'slot:' + createdId;
       state.editingCustom = true;
       resetHistory();
       closeModal('slotModal');
       highlightPresetCards(); renderWorkbench(); renderAppRules(); drawCanvas();
-      showToast('已新建「' + finalName + '」，调完点右上角保存即可锁定');
+      showToast(isHpCreate ? ('已新建耳机纯净槽「' + finalName + '」，拖点即可实时调音') : ('已新建「' + finalName + '」，调完点右上角保存即可锁定'));
       $('graphCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
       setTimeout(function () { refresh(false); }, 650);
     } else {
@@ -1989,7 +2220,9 @@
   }
 
   async function handleDeleteActiveSlot() {
-    var sid = slotIdOf(state.preset);
+    var benchKey = activeBenchPreset();
+    var isHpDel = (state.benchScene === 'hp');
+    var sid = slotIdOf(benchKey);
     if (!sid) return;
     if (state.delSlotPendingId !== sid) {
       state.delSlotPendingId = sid;
@@ -2012,7 +2245,8 @@
     if (!state.bin) {
       state.slots = state.slots.filter(function (x) { return x.id !== sid; });
       state.appRules = state.appRules.filter(function (x) { return x.target !== dropKey; });
-      state.preset = 'dolby_plus';
+      if (state.preset === dropKey) state.preset = 'dolby_plus';
+      if (state.hpPreset === dropKey) state.hpPreset = 'hp_custom';
       state.editingCustom = false;
       state.loadedSlotKey = null;
       highlightPresetCards(); renderWorkbench(); renderAppRules(); drawCanvas();
@@ -2025,11 +2259,12 @@
     if (rd.code === 0 && rd.stdout.indexOf('OK') === 0) {
       state.slots = state.slots.filter(function (x) { return x.id !== sid; });
       state.appRules = state.appRules.filter(function (x) { return x.target !== dropKey; });
-      state.preset = 'dolby_plus';
+      if (state.preset === dropKey) state.preset = 'dolby_plus';
+      if (state.hpPreset === dropKey) state.hpPreset = 'hp_custom';
       state.editingCustom = false;
       state.loadedSlotKey = null;
       highlightPresetCards(); renderWorkbench(); renderAppRules(); drawCanvas();
-      showToast('已删除「' + delName + '」，切回 K1 进化版');
+      showToast('已删除「' + delName + '」' + (isHpDel ? '' : '，切回杜比声场精校'));
       setTimeout(function () { refresh(false); }, 650);
     } else {
       showToast('删除失败：' + (rd.stdout || rd.stderr), 'err');
@@ -2140,13 +2375,14 @@
 
       var rVol = (r.volPct != null && Number(r.volPct) >= 0) ? Number(r.volPct) : -1;
       var rMbc = r.mbcMode || '';
+      var rBt = r.btMode || '';
       var showFrame = isCompatFrameUiVisible();
       var ctrls = document.createElement('div');
       ctrls.className = 'arr-controls' + (showFrame ? '' : ' no-frame');
       var selT = document.createElement('select'); selT.className = 'pill-select';
       fillTargetSelect(selT, r.target);
       selT.addEventListener('change', function () {
-        upsertAppRule(r.pkg, selT.value, r.frameMs || 0, r.label || r.pkg, rVol, rMbc);
+        upsertAppRule(r.pkg, selT.value, r.frameMs || 0, r.label || r.pkg, rVol, rMbc, rBt);
       });
 
       var selF = document.createElement('select');
@@ -2158,7 +2394,7 @@
       });
       selF.value = String(r.frameMs || 0);
       selF.addEventListener('change', function () {
-        upsertAppRule(r.pkg, r.target, Number(selF.value), r.label || r.pkg, rVol, rMbc);
+        upsertAppRule(r.pkg, r.target, Number(selF.value), r.label || r.pkg, rVol, rMbc, rBt);
       });
 
       var selV = document.createElement('select'); selV.className = 'pill-select compact';
@@ -2172,7 +2408,7 @@
       });
       selV.value = String(rVol);
       selV.addEventListener('change', function () {
-        upsertAppRule(r.pkg, r.target, r.frameMs || 0, r.label || r.pkg, Number(selV.value), rMbc);
+        upsertAppRule(r.pkg, r.target, r.frameMs || 0, r.label || r.pkg, Number(selV.value), rMbc, rBt);
       });
 
       var selM = document.createElement('select'); selM.className = 'pill-select compact';
@@ -2183,22 +2419,34 @@
       });
       selM.value = rMbc;
       selM.addEventListener('change', function () {
-        upsertAppRule(r.pkg, r.target, r.frameMs || 0, r.label || r.pkg, rVol, selM.value);
+        upsertAppRule(r.pkg, r.target, r.frameMs || 0, r.label || r.pkg, rVol, selM.value, rBt);
+      });
+
+      var selBt = document.createElement('select'); selBt.className = 'pill-select compact';
+      [['', '蓝牙：跟随'], ['lowlat', '蓝牙：低延迟'], ['hires', '蓝牙：高音质']].forEach(function (pair) {
+        var o = document.createElement('option');
+        o.value = pair[0]; o.textContent = pair[1];
+        selBt.appendChild(o);
+      });
+      selBt.value = rBt;
+      selBt.addEventListener('change', function () {
+        upsertAppRule(r.pkg, r.target, r.frameMs || 0, r.label || r.pkg, rVol, rMbc, selBt.value);
       });
 
       ctrls.appendChild(selT); ctrls.appendChild(selF);
-      ctrls.appendChild(selV); ctrls.appendChild(selM);
+      ctrls.appendChild(selV); ctrls.appendChild(selM); ctrls.appendChild(selBt);
       row.appendChild(top); row.appendChild(ctrls);
       box.appendChild(row);
     });
   }
 
-  async function upsertAppRule(pkg, target, frameMs, label, volPct, mbcMode) {
+  async function upsertAppRule(pkg, target, frameMs, label, volPct, mbcMode, btMode) {
     var cleanLabel = String(label || pkg).replace(/[\r\n\t]/g, ' ').trim() || pkg;
     var fm = (frameMs === 10 || frameMs === 20 || frameMs === 40) ? frameMs : 0;
     var vp = (volPct != null && Number(volPct) >= 0 && Number(volPct) <= 100) ? Math.round(Number(volPct)) : -1;
     var mm = (mbcMode === 'standard' || mbcMode === 'night' || mbcMode === 'cinema') ? mbcMode : '';
-    var item = { pkg: pkg, target: target, frameMs: fm, label: cleanLabel, volPct: vp, mbcMode: mm };
+    var bm = (btMode === 'lowlat' || btMode === 'hires') ? btMode : '';
+    var item = { pkg: pkg, target: target, frameMs: fm, label: cleanLabel, volPct: vp, mbcMode: mm, btMode: bm };
 
     function updateLocal() {
       var found = false;
@@ -2218,7 +2466,7 @@
     }
 
     state.holdPollUntil = Date.now() + 1500;
-    var r = await spkeq('app-set "' + pkg + '" "' + target + '" ' + fm + ' "' + toBase64(cleanLabel) + '" ' + vp + ' "' + (mm || 'follow') + '"');
+    var r = await spkeq('app-set "' + pkg + '" "' + target + '" ' + fm + ' "' + toBase64(cleanLabel) + '" ' + vp + ' "' + (mm || 'follow') + '" "' + (bm || 'follow') + '"');
     if (r.code === 0 && r.stdout.indexOf('OK') === 0) {
       updateLocal(); renderAppRules();
       showToast('已设置：' + cleanLabel + ' → ' + getPresetLabel(target));
@@ -2414,6 +2662,9 @@
     var dot = $('statusDot'), pBtn = $('btnMaster'), abBtn = $('btnAB');
     var isNativeLive = (st.activeEngine === 'native_iir');
     var engShort = isNativeLive ? '自研引擎 · 1.5 ms' : ('系统兼容 · ' + (st.effectiveFrameMs || st.frameMs || 20) + ' ms');
+    var devDisplay = (st.routeDeviceName && st.routeDeviceName.trim())
+      ? st.routeDeviceName.trim()
+      : (ROUTE_ZH[st.routeName] || '外部音频');
     if (!running) {
       dot.className = 'dot off'; pBtn.className = 'power-btn off'; $('masterTxt').textContent = '已停止';
       $('statusSub').textContent = '音效服务未运行，点击右上角开启';
@@ -2428,14 +2679,14 @@
       $('statusSub').textContent = '正在播放 ' + (st.activeAppLabel || st.activeAppPkg) + ' · 原厂直出';
     } else if (!active) {
       dot.className = 'dot bypass'; pBtn.className = 'power-btn on'; $('masterTxt').textContent = '开启';
-      $('statusSub').textContent = '检测到 ' + (ROUTE_ZH[st.routeName] || '外部音频') + '，已自动避让';
+      $('statusSub').textContent = '检测到 ' + devDisplay + '，纯净直出';
     } else if (st.activeAppPkg) {
       dot.className = 'dot on'; pBtn.className = 'power-btn on'; $('masterTxt').textContent = '开启';
       $('statusSub').textContent = (st.activeAppLabel || st.activeAppPkg) + ' → ' + getPresetLabel(st.activeAppTarget) + ' · ' + engShort;
     } else {
       dot.className = 'dot on'; pBtn.className = 'power-btn on'; $('masterTxt').textContent = '开启';
       $('statusSub').textContent = st.externalRoute
-        ? ('纯净 EQ · ' + (ROUTE_ZH[st.routeName] || '外接音频') + '（已跳过扬声器校准）')
+        ? ('纯净 EQ · ' + devDisplay + '（已跳过扬声器校准）')
         : ('生效中 · ' + engShort);
     }
 
@@ -2444,15 +2695,24 @@
     abBtn.textContent = off ? '切回调音' : '原厂对比';
 
     var curPreset = st.preset || 'dolby_plus';
-    if (Date.now() < state.holdPollUntil && curPreset !== state.preset) {
-      curPreset = state.preset;
+    var curHpPreset = st.hpPreset || 'hp_custom';
+    if (!state.benchSceneInited) {
+      state.benchSceneInited = true;
+      if (st.externalRoute && st.hpEqOn) state.benchScene = 'hp';
     }
-    var presetChanged = (curPreset !== state.preset);
-    if (presetChanged) state.editingCustom = false;
+    if (Date.now() < state.holdPollUntil) {
+      if (curPreset !== state.preset) curPreset = state.preset;
+      if (curHpPreset !== state.hpPreset) curHpPreset = state.hpPreset;
+    }
+    var prevBenchKey = activeBenchPreset();
     state.preset = curPreset;
-    if (isCustomPreset(curPreset) && state.draggingIdx < 0 && !state.faderDragging && !state.saveTimer) {
-      if (presetChanged || state.loadedSlotKey !== curPreset) {
-        loadNodesForPreset(curPreset, true);
+    state.hpPreset = curHpPreset;
+    var nextBenchKey = activeBenchPreset();
+    var presetChanged = (nextBenchKey !== prevBenchKey);
+    if (presetChanged) state.editingCustom = false;
+    if (isCustomPreset(nextBenchKey) && state.draggingIdx < 0 && !state.faderDragging && !state.saveTimer) {
+      if (presetChanged || state.loadedSlotKey !== nextBenchKey) {
+        loadNodesForPreset(nextBenchKey, true);
       }
     }
     highlightPresetCards();
@@ -2545,18 +2805,33 @@
       $('dolbyPill').textContent = !dbAvail ? '未连接'
         : (db.dsOn ? ('已开启 · ' + (dbProfNames[db.profile] || db.profileName || ('模式 ' + db.profile))) : '已关闭');
     }
+    var isWiredOrUsb = (st.routeName === 'wired_headphones' || st.routeName === 'wired_headset'
+      || st.routeName === 'usb_device' || st.routeName === 'usb_headset');
+    var is35mm = (st.routeName === 'wired_headphones' || st.routeName === 'wired_headset');
+    var wh = st.wiredHiFi || {};
+    state.lastWiredHiFi = wh;
+    state.lastRouteIsWired = isWiredOrUsb;
+    state.lastRouteIs35mm = is35mm;
+    state.lastWiredName = st.wiredName || '';
     if ($('dolbyScenePill')) {
       var scEl = $('dolbyScenePill');
       scEl.className = 'dolby-scene-pill' + (isHpScene ? ' hp' : '');
-      scEl.textContent = isHpScene
-        ? ((st.routeName === 'bt_a2dp' || st.routeName === 'ble_headset') ? '蓝牙耳机场景' : '耳机场景')
-        : '外放场景';
+      scEl.style.cursor = is35mm ? 'pointer' : '';
+      scEl.title = is35mm ? '点击自定义 3.5mm 有线耳机名称' : '';
+      if (isHpScene) {
+        var shortDev = devDisplay.length > 18 ? (devDisplay.slice(0, 17) + '…') : devDisplay;
+        scEl.textContent = (shortDev || ((st.routeName === 'bt_a2dp' || st.routeName === 'ble_headset') ? '蓝牙耳机场景' : '耳机场景'))
+          + (is35mm ? ' ✎' : '');
+      } else {
+        scEl.textContent = '外放场景';
+      }
     }
     var bt = st.btCodec || {};
     state.lastBtCodec = bt;
     var btCodecName = bt.codec || '';
     var btSrKhz = bt.sampleRate ? ((bt.sampleRate % 1000 === 0) ? (bt.sampleRate / 1000) : (bt.sampleRate / 1000).toFixed(1)) : '';
     var btHiRes = /LHDC|LDAC|aptX HD/i.test(btCodecName) || (bt.sampleRate >= 96000);
+    var whSrKhz = wh.sampleRate ? ((wh.sampleRate % 1000 === 0) ? (wh.sampleRate / 1000) : (wh.sampleRate / 1000).toFixed(1)) : '';
     if ($('btCodecPill')) {
       var bcEl = $('btCodecPill');
       if (isHpScene && btCodecName) {
@@ -2564,12 +2839,60 @@
         if (btSrKhz) bcTxt += ' · ' + btSrKhz + 'kHz';
         if (bt.bits) bcTxt += '/' + bt.bits + 'bit';
         if (bt.bitrateKbps > 0) bcTxt += ' · ' + bt.bitrateKbps + 'k';
-        bcEl.textContent = bcTxt + ' ▾';
+        var hCls = (bt.linkHealth === 'poor' || bt.linkHealth === 'warn') ? bt.linkHealth : 'good';
+        bcEl.textContent = '';
+        var dot = document.createElement('span');
+        dot.className = 'bt-health-dot ' + hCls;
+        bcEl.appendChild(dot);
+        bcEl.appendChild(document.createTextNode(bcTxt + ' ▾'));
         bcEl.className = 'bt-codec-pill' + (btHiRes ? ' hires' : '');
+      } else if (isHpScene && isWiredOrUsb) {
+        var isUsbRoute = (st.routeName === 'usb_device' || st.routeName === 'usb_headset');
+        var hiResCap = isUsbRoute ? '44.1~384kHz' : '44.1~192kHz';
+        var whTxt = wh.hifiState ? 'Hi-Fi 防重采样' : '有线直通';
+        if (whSrKhz) whTxt += ' · ' + whSrKhz + 'kHz' + (wh.bits ? ('/' + wh.bits + 'bit') : '');
+        else if (wh.policyHiRes) whTxt += ' · ' + hiResCap;
+        bcEl.textContent = '';
+        var wDot = document.createElement('span');
+        wDot.className = 'bt-health-dot good';
+        bcEl.appendChild(wDot);
+        bcEl.appendChild(document.createTextNode(whTxt));
+        bcEl.className = 'bt-codec-pill' + ((wh.hifiState || wh.policyHiRes || wh.sampleRate >= 88200) ? ' hires' : '');
       } else {
         bcEl.className = 'bt-codec-pill hidden';
       }
     }
+    if (bundle.hpConf != null) state.hpConfText = String(bundle.hpConf || '');
+    if ($('swHpEqOn')) $('swHpEqOn').checked = !!st.hpEqOn;
+    var hpRawTxt = '';
+    var hpActiveLabel = '';
+    if (isSlotPreset(state.hpPreset)) {
+      var hpSlotObj = findSlot(slotIdOf(state.hpPreset));
+      hpRawTxt = hpSlotObj ? (hpSlotObj.conf || '') : '';
+      hpActiveLabel = hpSlotObj ? hpSlotObj.name : getPresetLabel(state.hpPreset);
+    } else {
+      hpRawTxt = state.hpConfText || '';
+      var hpTitleMatch = hpRawTxt.match(/^#\s*(.+)$/m);
+      hpActiveLabel = hpTitleMatch ? hpTitleMatch[1].trim() : '耳机独立槽';
+    }
+    var hpLines = hpRawTxt.split('\n').filter(function (l) {
+      var t = l.trim(); return t && t.charAt(0) !== '#';
+    });
+    if ($('hpEqQuickRow')) {
+      $('hpEqQuickRow').classList.toggle('active', !!st.hpEqOn && hpLines.length > 0);
+    }
+    if ($('hpEqBadge')) {
+      $('hpEqBadge').textContent = hpLines.length > 0
+        ? (hpLines.length + ' 段' + (st.hpEqOn ? ' · 生效中' : ' · 已暂停'))
+        : '未配置';
+    }
+    if ($('hpEqSub')) {
+      $('hpEqSub').textContent = hpLines.length > 0
+        ? (hpActiveLabel + ' · 纯净直通无外放算法')
+        : '仅蓝牙/有线耳机生效，与外放完全隔离';
+    }
+    if ($('swBtAutoRestore')) $('swBtAutoRestore').checked = (st.btAutoRestore !== false);
+    if ($('swBtSmartAbr')) $('swBtSmartAbr').checked = !!st.btSmartAbr;
     if ($('btCodecModal') && !$('btCodecModal').classList.contains('hidden')) {
       renderBtCodecModal();
     }
@@ -2639,16 +2962,31 @@
         : (devLabel + '（xaga 原生精准适配）');
     }
     if ($('stBtCodec')) {
-      var btDiag = btCodecName
-        ? (btCodecName + (btSrKhz ? (' · ' + btSrKhz + 'kHz') : '') + (bt.bits ? ('/' + bt.bits + 'bit') : '') + (bt.bitrateKbps > 0 ? (' · ' + bt.bitrateKbps + 'kbps') : ''))
-        : '未连接蓝牙音频';
-      btDiag += bt.lhdcModActive ? ' · lhdcv5-xaga 已挂载' : ' · 原厂蓝牙通路';
-      $('stBtCodec').textContent = btDiag;
+      var linkDiag = '';
+      if (btCodecName) {
+        linkDiag = btCodecName
+          + (btSrKhz ? (' · ' + btSrKhz + 'kHz') : '')
+          + (bt.bits ? ('/' + bt.bits + 'bit') : '')
+          + (bt.bitrateKbps > 0 ? (' · ' + bt.bitrateKbps + 'kbps') : '')
+          + (bt.lhdcModActive ? ' · lhdcv5-xaga 已挂载' : ' · 原厂蓝牙通路');
+      } else if (isWiredOrUsb) {
+        var isUsbDiag = (st.routeName === 'usb_device' || st.routeName === 'usb_headset');
+        var capStr = isUsbDiag ? '44.1~384kHz' : '44.1~192kHz';
+        linkDiag = (wh.hifiState ? 'MTK Hi-Fi 防重采样已开启' : '有线直通')
+          + (whSrKhz ? (' · 实时 ' + whSrKhz + 'kHz' + (wh.bits ? ('/' + wh.bits + 'bit') : '')) : ' · 待机')
+          + (wh.policyHiRes ? (' · ' + capStr + ' 策略已挂载') : (' · 重启后生效 ' + (isUsbDiag ? '384kHz' : '192kHz') + ' 策略'));
+      } else {
+        linkDiag = '未连接外接音频' + (bt.lhdcModActive ? ' · lhdcv5-xaga 已挂载' : '');
+      }
+      $('stBtCodec').textContent = linkDiag;
     }
 
     var pa = st.pa || {};
 
-    $('stRoute').textContent = ROUTE_ZH[st.routeName] || st.routeName || '—';
+    var routeTypeZh = ROUTE_ZH[st.routeName] || st.routeName || '—';
+    $('stRoute').textContent = (st.routeDeviceName && st.routeDeviceName.trim() && st.routeDeviceName.trim() !== routeTypeZh)
+      ? st.routeDeviceName.trim()
+      : routeTypeZh;
     $('stVol').textContent = st.volume != null ? (st.volume + ' / ' + (st.maxVolume || 15)) : '—';
     $('stRot').textContent = st.rotation != null ? (st.rotation + '°' + (st.swapped ? ' 镜像' : '')) : '—';
     $('stBatt').textContent = pa.battMv ? ((pa.battMv / 1000).toFixed(2) + ' V') : '—';
@@ -2717,7 +3055,7 @@
   }
 
   async function setParam(key, val, tip) {
-    state.holdPollUntil = Date.now() + 1400;
+    state.holdPollUntil = Date.now() + 450;
     if (!state.bin) {
       if (key === 'preset') { state.preset = val; highlightPresetCards(); renderWorkbench(); drawCanvas(); }
       if (key === 'app_auto') { state.appAuto = (val === '1'); renderAppRules(); }
@@ -2727,7 +3065,7 @@
     var res = await spkeq('set ' + key + ' ' + val);
     if (res.code === 0 && res.stdout.indexOf('OK') === 0) {
       if (tip) showToast(tip);
-      setTimeout(function () { refresh(false); }, 650);
+      setTimeout(function () { refresh(false); }, 110);
     } else {
       showToast('设置失败：' + (res.stdout || res.stderr), 'err');
     }
@@ -2746,12 +3084,55 @@
       if (Number(caps[i].type) === curType) { curCap = caps[i]; break; }
     }
     if ($('btModalSummary')) {
-      var srTxt = bt.sampleRate ? ((bt.sampleRate % 1000 === 0 ? bt.sampleRate / 1000 : (bt.sampleRate / 1000).toFixed(1)) + ' kHz') : '—';
-      var qTag = bt.qualityMode ? (' (' + bt.qualityMode + ')') : '';
-      var sum = (bt.codec || '未连接') + ' · ' + srTxt + (bt.bits ? (' / ' + bt.bits + ' bit') : '')
-        + (bt.bitrateKbps > 0 ? (' · ' + bt.bitrateKbps + ' kbps' + qTag) : qTag)
-        + (bt.lhdcModActive ? ' · lhdcv5-xaga 已挂载' : '');
-      $('btModalSummary').textContent = sum;
+      var sumEl = $('btModalSummary');
+      sumEl.textContent = '';
+      var topRow = document.createElement('div');
+      topRow.className = 'bt-tel-top';
+      var nameEl = document.createElement('span');
+      nameEl.className = 'bt-tel-name';
+      nameEl.textContent = bt.deviceName || (bt.codec ? '蓝牙音频设备' : '未连接蓝牙音频');
+      topRow.appendChild(nameEl);
+      var statEl = document.createElement('span');
+      statEl.className = 'bt-tel-status';
+      var hDot = document.createElement('span');
+      hDot.className = 'bt-health-dot' + (bt.linkHealth === 'poor' ? ' poor' : (bt.linkHealth === 'warn' ? ' warn' : ''));
+      statEl.appendChild(hDot);
+      statEl.appendChild(document.createTextNode(
+        bt.linkHealth === 'poor' ? '链路波动' : (bt.linkHealth === 'warn' ? '轻微丢包' : '链路稳定')
+      ));
+      topRow.appendChild(statEl);
+      sumEl.appendChild(topRow);
+
+      var specs = document.createElement('div');
+      specs.className = 'bt-tel-specs';
+      function addChip(txt, isAccent) {
+        if (!txt) return;
+        var sp = document.createElement('span');
+        sp.className = 'bt-spec-chip' + (isAccent ? ' accent' : '');
+        sp.textContent = txt;
+        specs.appendChild(sp);
+      }
+      var isHr = bt.codec && (/LHDC|LDAC|aptX/i.test(bt.codec) || bt.sampleRate >= 88200);
+      addChip(bt.codec || '未连接', isHr);
+      if (bt.sampleRate) {
+        addChip((bt.sampleRate % 1000 === 0 ? bt.sampleRate / 1000 : (bt.sampleRate / 1000).toFixed(1)) + ' kHz', bt.sampleRate >= 88200);
+      }
+      if (bt.bits) addChip(bt.bits + ' bit', bt.bits >= 24);
+      if (bt.bitrateKbps > 0) addChip(bt.bitrateKbps + ' kbps', false);
+      if (bt.qualityMode) addChip(bt.qualityMode, false);
+      sumEl.appendChild(specs);
+
+      if (bt.autoNote) {
+        var noteEl = document.createElement('div');
+        noteEl.className = 'bt-tel-note';
+        noteEl.textContent = bt.autoNote;
+        sumEl.appendChild(noteEl);
+      }
+    }
+    if ($('btSavedSub')) {
+      $('btSavedSub').textContent = bt.savedSummary
+        ? ('已记住当前耳机：' + bt.savedSummary)
+        : '按设备独立记忆编码、采样率、位深与码率';
     }
     if ($('btModalHint')) {
       var hintEl = $('btModalHint');
@@ -2976,17 +3357,56 @@
       var base = PRESET_BLUEPRINTS[state.preset] ? state.preset : 'dolby_plus';
       openSlotModal('create', null, base, getPresetLabel(base) + ' · 微调');
     });
+    if ($('segBenchScene')) {
+      $('segBenchScene').addEventListener('click', async function (e) {
+        var b = e.target.closest('.seg');
+        if (!b) return;
+        var nextScene = b.getAttribute('data-val');
+        if (!nextScene || nextScene === state.benchScene) return;
+        if (state.saveTimer) await saveNodesNow();
+        state.benchScene = nextScene;
+        state.editingCustom = false;
+        state.loadedSlotKey = null;
+        var bk = activeBenchPreset();
+        if (isCustomPreset(bk)) loadNodesForPreset(bk, true);
+        highlightPresetCards();
+        renderWorkbench();
+        drawCanvas();
+      });
+    }
+    function openRawTextEditorFor(presetKey) {
+      var raw = '';
+      if (isSlotPreset(presetKey)) {
+        var s = findSlot(slotIdOf(presetKey));
+        raw = s ? (s.conf || '') : '';
+      } else if (presetKey === 'hp_custom') {
+        raw = state.hpConfText || '';
+      } else {
+        raw = state.legacyConf || '';
+      }
+      state.hpModalTargetKey = presetKey;
+      if ($('hpEqText')) $('hpEqText').value = raw;
+      if ($('hpEqModal')) $('hpEqModal').classList.remove('hidden');
+    }
+
     $('btnEditCustom').addEventListener('click', function () {
-      if (!isCustomPreset(state.preset)) return;
+      var bk = activeBenchPreset();
+      if (!isCustomPreset(bk)) return;
       state.holdPollUntil = Date.now() + 1600;
-      if (!state.nodes.length) loadNodesForPreset(state.preset, true);
+      if (state.loadedSlotKey !== bk) loadNodesForPreset(bk, true);
+      if (state.isRawCurve && state.rawCurve && state.rawCurve.length > 0) {
+        openRawTextEditorFor(bk);
+        return;
+      }
+      if (!state.nodes.length) loadNodesForPreset(bk, true);
       state.editingCustom = true;
       highlightPresetCards();
       renderWorkbench();
       drawCanvas();
     });
     $('btnSaveCustom').addEventListener('click', async function () {
-      if (!isCustomPreset(state.preset)) return;
+      var bk = activeBenchPreset();
+      if (!isCustomPreset(bk)) return;
       await saveNodesNow();
       state.editingCustom = false;
       state.justSavedUntil = Date.now() + 2000;
@@ -2994,12 +3414,16 @@
       highlightPresetCards();
       renderWorkbench();
       drawCanvas();
-      var asymOn = !state.data || !state.data.status || state.data.status.asym !== false;
-      showToast(asymOn ? '已保存并锁定，当前显示双扬校准曲线' : '已保存并锁定调音');
+      if (state.benchScene === 'hp') {
+        showToast('已保存耳机纯净 EQ 并锁定（零外放算法干扰）');
+      } else {
+        var asymOn = !state.data || !state.data.status || state.data.status.asym !== false;
+        showToast(asymOn ? '已保存并锁定，当前显示双扬校准曲线' : '已保存并锁定调音');
+      }
     });
 
     $('btnSlotRename').addEventListener('click', function () {
-      var sid = slotIdOf(state.preset);
+      var sid = slotIdOf(activeBenchPreset());
       var s = sid ? findSlot(sid) : null;
       if (s) openSlotModal('rename', sid, 'flat', s.name);
     });
@@ -3287,16 +3711,36 @@
     }
 
     async function setDolby(key, val, tip) {
-      state.holdPollUntil = Date.now() + 1400;
+      state.holdPollUntil = Date.now() + 450;
       if (!state.bin) { if (tip) showToast(tip + '（预览）'); return; }
+      // 乐观即时反馈：杜比总开关点击瞬间同步灰显与胶囊，无需等回包
+      if (key === 'on') {
+        var onBool = (val === '1' || val === 'true');
+        if ($('dolbyBody')) $('dolbyBody').classList.toggle('dimmed', !onBool);
+        if ($('dolbyPill')) {
+          $('dolbyPill').className = 'dolby-pill ' + (onBool ? 'live' : 'warn');
+          $('dolbyPill').textContent = onBool ? '已开启' : '已关闭';
+        }
+      }
       var arg = 'dolby ' + key + (val != null && val !== '' ? (' ' + val) : '');
       var r = await spkeq(arg);
       if (r.code === 0) {
         if (tip) showToast(tip);
-        setTimeout(function () { refresh(false); }, 450);
+        setTimeout(function () { refresh(false); }, 90);
       } else {
         showToast('杜比设置失败：' + (r.stderr || r.stdout || '请确认服务运行中'));
       }
+    }
+    if ($('dolbyScenePill')) {
+      $('dolbyScenePill').addEventListener('click', function () {
+        if (!state.lastRouteIs35mm) return;
+        var cur = state.lastWiredName || '';
+        var inp = window.prompt('自定义 3.5mm 有线耳机名称（留空恢复默认显示）：', cur);
+        if (inp === null) return;
+        var cleaned = inp.trim().slice(0, 36);
+        var b64 = cleaned ? btoa(unescape(encodeURIComponent(cleaned))) : '-';
+        setParam('wired_name_b64', b64, cleaned ? ('3.5mm 耳机已命名为：' + cleaned) : '已恢复 3.5mm 默认名称');
+      });
     }
     if ($('swDolbyOn')) {
       $('swDolbyOn').addEventListener('change', function () {
@@ -3389,6 +3833,15 @@
     }
     if ($('btCodecPill')) {
       $('btCodecPill').addEventListener('click', function () {
+        if (state.lastRouteIsWired && !(state.lastBtCodec && state.lastBtCodec.codec)) {
+          var wh = state.lastWiredHiFi || {};
+          var sr = wh.sampleRate ? ((wh.sampleRate % 1000 === 0 ? (wh.sampleRate / 1000) : (wh.sampleRate / 1000).toFixed(1)) + 'kHz') : '待机';
+          var capLabel = state.lastRouteIs35mm ? '44.1~192kHz' : '44.1~384kHz';
+          toast('有线/USB 防重采样：MTK Hi-Fi ' + (wh.hifiState ? '已开' : '关')
+            + ' · 采样率 ' + sr + (wh.bits ? ('/' + wh.bits + 'bit') : '')
+            + (wh.policyHiRes ? (' · ' + capLabel + ' 策略已就绪') : (' · 重启后解锁 ' + capLabel + ' 策略')));
+          return;
+        }
         renderBtCodecModal(true);
         if ($('btCodecModal')) $('btCodecModal').classList.remove('hidden');
       });
@@ -3396,6 +3849,134 @@
     if ($('btnBtCodecBest')) {
       $('btnBtCodecBest').addEventListener('click', function () {
         applyBtCodec('best', '已拉满当前耳机最高编码规格');
+      });
+    }
+    if ($('swHpEqOn')) {
+      $('swHpEqOn').addEventListener('change', function () {
+        setParam('hp_eq_on', this.checked ? '1' : '0',
+          this.checked ? '已开启耳机独立 PEQ 调音槽' : '已关闭耳机独立 PEQ（恢复纯净直出）');
+      });
+    }
+    if ($('btnHpEqEdit')) {
+      $('btnHpEqEdit').addEventListener('click', async function () {
+        if (state.saveTimer) await saveNodesNow();
+        state.benchScene = 'hp';
+        state.loadedSlotKey = null;
+        loadNodesForPreset(state.hpPreset, true);
+        state.editingCustom = true;
+        highlightPresetCards();
+        renderWorkbench();
+        drawCanvas();
+        if ($('graphCard')) $('graphCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+    if ($('btnHpEqClear')) {
+      $('btnHpEqClear').addEventListener('click', async function () {
+        if ($('hpEqText')) $('hpEqText').value = '';
+        state.hpConfText = '';
+        if (state.bin) {
+          await spkeq('set-hp-conf-b64 ""');
+          await spkeq('set hp_eq_on 0');
+          setTimeout(function () { refresh(false); }, 450);
+        }
+        if ($('hpEqModal')) $('hpEqModal').classList.add('hidden');
+        showToast('已清空耳机独立 PEQ');
+      });
+    }
+    if ($('btnHpEqSave')) {
+      $('btnHpEqSave').addEventListener('click', async function () {
+        var raw = ($('hpEqText') ? $('hpEqText').value : '') || '';
+        var targetKey = state.hpModalTargetKey || state.hpPreset || 'hp_custom';
+        var parsed = [];
+        var bandCount = 0;
+        raw.split('\n').forEach(function (ln) {
+          var s = ln.trim();
+          if (!s) return;
+          if (s.indexOf('#@') === 0) {
+            parsed.push(s);
+            return;
+          }
+          if (s.charAt(0) === '#') return;
+          // AutoEQ / EqualizerAPO 格式: Filter N: ON PK Fc 105 Hz Gain -2.3 dB Q 0.70
+          var mApo = s.match(/Filter\s*\d*\s*:\s*ON\s+([A-Z]+)\s+Fc\s+([0-9.]+)\s*Hz(?:\s+Gain\s+([-+]?[0-9.]+)\s*dB)?(?:\s+Q\s+([0-9.]+))?/i);
+          if (mApo) {
+            var ft = mApo[1].toUpperCase();
+            var tMap = { PK: 'PK', PEQ: 'PK', LS: 'LS', LSC: 'LS', HS: 'HS', HSC: 'HS', HP: 'HP', HPQ: 'HP', LP: 'LP', LPQ: 'LP' };
+            var fType = tMap[ft] || 'PK';
+            var fc = Number(mApo[2]);
+            var gn = mApo[3] != null ? Number(mApo[3]) : 0;
+            var qv = mApo[4] != null ? Number(mApo[4]) : 1.0;
+            if (fc >= 15 && fc <= 22000 && qv > 0.05) {
+              parsed.push(fc.toFixed(1) + ':' + gn.toFixed(2) + ':' + qv.toFixed(2) + ':' + fType);
+              bandCount++;
+            }
+            return;
+          }
+          // 原生格式: freq:gain[:Q[:type]]
+          if (/^[0-9.]+\s*:\s*[-+]?[0-9.]+/.test(s)) {
+            parsed.push(s.replace(/\s+/g, ''));
+            bandCount++;
+          }
+        });
+        var payload = parsed.join('\n');
+        var fullPayload = payload ? (payload + '\n') : '';
+        if (isSlotPreset(targetKey)) {
+          var sid = slotIdOf(targetKey);
+          var sl = findSlot(sid);
+          if (sl) sl.conf = fullPayload;
+          if (state.bin && payload) {
+            state.holdPollUntil = Date.now() + 1800;
+            var rs = await spkeq('slot-save ' + sid + ' "' + toBase64(fullPayload) + '"');
+            if (rs.code === 0) showToast('已保存 ' + bandCount + ' 段曲线至槽位：' + (sl ? sl.name : sid));
+            else showToast('保存槽位失败', 'err');
+            setTimeout(function () { refresh(false); }, 550);
+          } else {
+            showToast('已更新 ' + bandCount + ' 段曲线（预览）');
+          }
+        } else if (targetKey === 'custom') {
+          state.legacyConf = fullPayload;
+          if (state.bin) {
+            state.holdPollUntil = Date.now() + 1800;
+            await spkeq('set-conf-b64 "' + toBase64(fullPayload) + '"');
+            showToast('已保存 ' + bandCount + ' 段自定义曲线');
+            setTimeout(function () { refresh(false); }, 550);
+          }
+        } else {
+          state.hpConfText = fullPayload;
+          if (state.bin) {
+            state.holdPollUntil = Date.now() + 1800;
+            if (payload) {
+              await spkeq('set-hp-conf-b64 "' + toBase64(fullPayload) + '"');
+              await spkeq('set hp_eq_on 1');
+              showToast('已解析并启用 ' + bandCount + ' 段耳机 EQ');
+            } else {
+              await spkeq('set-hp-conf-b64 ""');
+              await spkeq('set hp_eq_on 0');
+              showToast('未检测到有效频点，已清空耳机 EQ');
+            }
+            setTimeout(function () { refresh(false); }, 550);
+          } else {
+            showToast('已解析 ' + bandCount + ' 段耳机 EQ（预览）');
+          }
+        }
+        state.loadedSlotKey = null;
+        loadNodesForPreset(activeBenchPreset(), true);
+        highlightPresetCards();
+        renderWorkbench();
+        drawCanvas();
+        if ($('hpEqModal')) $('hpEqModal').classList.add('hidden');
+      });
+    }
+    if ($('swBtAutoRestore')) {
+      $('swBtAutoRestore').addEventListener('change', function () {
+        setParam('bt_auto_restore', this.checked ? '1' : '0',
+          this.checked ? '已开启蓝牙耳机重连自动恢复偏好' : '已关闭重连自动恢复');
+      });
+    }
+    if ($('swBtSmartAbr')) {
+      $('swBtSmartAbr').addEventListener('change', function () {
+        setParam('bt_smart_abr', this.checked ? '1' : '0',
+          this.checked ? '已开启强干扰智能防卡顿降档' : '已关闭智能防卡顿降档');
       });
     }
     if ($('swDolbySceneAuto')) {

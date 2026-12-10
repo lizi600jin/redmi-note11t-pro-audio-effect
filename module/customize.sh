@@ -6,7 +6,7 @@ SKIPUNZIP=0
 
 ui_print " "
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-ui_print "  Redmi Note 11T Pro (xaga) 扬声器音效 · v1.2"
+ui_print "  Redmi Note 11T Pro (xaga) 扬声器音效 · v1.3"
 ui_print "  1012H 顶扬 + 1216 底扬 · 杜比外放/耳机双场景精校"
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 ui_print " "
@@ -49,7 +49,7 @@ if [ ! -f "$CONF_DIR/engine.conf" ]; then
     DEF_ASYM="0"
   fi
   cat > "$CONF_DIR/engine.conf" <<EOF
-# Redmi Note 11T Pro (xaga) 扬声器音效 v1.2 配置（修改后实时无爆音生效，推荐在 WebUI 中调整）
+# Redmi Note 11T Pro (xaga) 扬声器音效 v1.3 配置（修改后实时无爆音生效，推荐在 WebUI 中调整）
 # 底层引擎: auto=原生低延迟优先(1.5ms，串联于原厂杜比 DAP 之后) | fft=兼容模式
 engine_mode=auto
 

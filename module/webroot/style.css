@@ -1358,7 +1358,8 @@ html.theme-anim, html.theme-anim body {
 }
 .mini-tag.live { color: var(--curve-main); }
 .arr-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
-.arr-controls.no-frame > select:first-child,
+.arr-controls > select:first-child { grid-column: 1 / -1; }
+.arr-controls.no-frame { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .assign-controls.no-frame > select:first-child { grid-column: 1 / -1; }
 .engine-note {
   margin-top: 8px;
@@ -2042,65 +2043,331 @@ body.modal-open { overflow: hidden; }
 .bt-codec-pill {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 8px;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
   background: var(--surface-2);
   color: var(--text-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   white-space: nowrap;
   cursor: pointer;
-  transition: transform .12s ease, opacity .15s ease;
+  transition: transform 0.12s ease, background 0.16s ease, border-color 0.16s ease;
 }
 .bt-codec-pill:active {
   transform: scale(0.96);
 }
 .bt-codec-pill.hires {
-  background: rgba(217, 155, 38, 0.14);
-  color: #b57a0d;
-  border-color: rgba(217, 155, 38, 0.35);
+  background: var(--sand-soft);
+  color: var(--sand);
+  border-color: var(--sand-line);
 }
-[data-theme="dark"] .bt-codec-pill.hires {
-  background: rgba(245, 190, 79, 0.16);
-  color: #f3c86c;
-  border-color: rgba(245, 190, 79, 0.35);
+.bt-health-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #34d399;
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.65);
 }
-.bt-modal-summary {
+.bt-health-dot.warn {
+  background: var(--sand);
+  box-shadow: 0 0 6px var(--sand-line);
+}
+.bt-health-dot.poor {
+  background: var(--rose);
+  box-shadow: 0 0 6px var(--rose-line);
+}
+
+/* 蓝牙高清编码弹窗 · 精密遥测卡与矩阵按键 */
+.bt-telemetry-card {
+  padding: 11px 13px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, var(--ink-soft), var(--surface-2));
+  border: 1px solid var(--ink-line);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.bt-tel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.bt-tel-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bt-tel-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+.bt-tel-specs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.bt-spec-chip {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: ui-monospace, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+.bt-spec-chip.accent {
+  background: var(--sand-soft);
+  border-color: var(--sand-line);
+  color: var(--sand);
+}
+.bt-tel-note {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.bt-modal-hint {
+  margin-top: 9px;
   padding: 9px 12px;
+  border-radius: 11px;
+  background: var(--sand-soft);
+  border: 1px solid var(--sand-line);
+  color: var(--sand);
+  font-size: 11.5px;
+  line-height: 1.48;
+}
+.bt-sec { margin-top: 12px; }
+.bt-seg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  gap: 6px;
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.bt-seg-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.bt-seg-grid .seg {
+  flex: none;
+  border-radius: 10px;
+  padding: 8px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+.bt-seg-grid .seg:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.bt-seg-grid .seg.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--ink-inv);
+  box-shadow: 0 2px 8px var(--ink-soft);
+}
+.bt-seg-grid .seg:disabled {
+  opacity: 0.30;
+  background: transparent;
+  border-color: transparent;
+  cursor: not-allowed;
+}
+.bt-auto-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bt-opt-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
   border-radius: 12px;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-1);
+  cursor: pointer;
 }
-.bt-modal-hint {
-  margin-top: 8px;
-  padding: 8px 11px;
-  border-radius: 10px;
-  background: rgba(217, 155, 38, 0.12);
-  border: 1px solid rgba(217, 155, 38, 0.3);
-  color: #9e6808;
+.bt-opt-card .opt-txt {
+  min-width: 0;
+  flex: 1;
+}
+.bt-opt-card .opt-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.bt-opt-card .opt-desc {
   font-size: 11px;
-  line-height: 1.45;
+  color: var(--text-2);
+  margin-top: 2px;
+  line-height: 1.4;
 }
-[data-theme="dark"] .bt-modal-hint {
-  background: rgba(245, 190, 79, 0.12);
-  color: #f3c86c;
+
+/* 调音台场景切换栏（外放调音 / 耳机纯净 EQ）与耳机多槽位快捷条 */
+.bench-scene-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
 }
-.bt-seg-wrap {
+.bench-scene-seg {
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.bench-scene-seg .seg {
+  flex: none;
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+.bench-scene-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bench-scene-tag.hp {
+  background: var(--ink-soft);
+  border-color: var(--ink-line);
+  color: var(--ink);
+}
+.hp-slot-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0 9px;
+  scrollbar-width: none;
+}
+.hp-slot-strip::-webkit-scrollbar { display: none; }
+.hp-slot-pill {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.hp-slot-pill.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--ink-inv);
+}
+.hp-slot-pill.add {
+  border-style: dashed;
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--ink-line);
+}
+
+/* 耳机独立 PEQ 快捷嵌卡 */
+.hp-eq-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.hp-eq-card.active {
+  background: linear-gradient(135deg, var(--ink-soft), var(--surface-2));
+  border-color: var(--ink-line);
+}
+.hp-eq-info {
+  min-width: 0;
+  flex: 1;
+}
+.hp-eq-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex-wrap: wrap;
 }
-.bt-seg-wrap .seg {
-  flex: 1 1 auto;
-  min-width: 64px;
+.hp-eq-badge {
+  font-size: 10px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-3);
 }
-.bt-seg-wrap .seg:disabled {
-  opacity: 0.34;
-  cursor: not-allowed;
+.hp-eq-card.active .hp-eq-badge {
+  background: var(--ink-soft);
+  border-color: var(--ink-line);
+  color: var(--ink);
+}
+.hp-eq-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.hp-eq-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+.hp-eq-textarea:focus {
+  border-color: var(--ink-line);
 }
 @media (max-width: 400px) {
   .topbar { gap: 6px; }

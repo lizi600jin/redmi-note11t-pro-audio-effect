@@ -16,7 +16,7 @@
       <div class="brand-row">
         <span class="dot" id="statusDot"></span>
         <h1>Note 11T Pro 音效</h1>
-        <span class="pill-ver" id="verTag">xaga v1.2</span>
+        <span class="pill-ver" id="verTag">xaga v1.3</span>
       </div>
       <div class="status-sub" id="statusSub">正在连接模块…</div>
     </div>
@@ -46,6 +46,14 @@
 
   <!-- 核心：MOONDROP 风格全频声学曲线与调音台（20Hz - 20kHz） -->
   <section class="card graph-card" id="graphCard">
+    <div class="bench-scene-bar">
+      <div class="seg-bar bench-scene-seg" id="segBenchScene">
+        <button type="button" class="seg active" data-val="spk">外放调音</button>
+        <button type="button" class="seg" data-val="hp">耳机纯净 EQ</button>
+      </div>
+      <span class="bench-scene-tag" id="benchSceneTag">双扬 1012H + 1216</span>
+    </div>
+
     <div class="graph-head">
       <div class="graph-title-wrap">
         <h2 id="graphTitle">杜比声场精校</h2>
@@ -75,6 +83,9 @@
       </div>
       <span class="saved-badge" id="saveBadge">已同步</span>
     </div>
+
+    <!-- 耳机纯净 EQ 专属：16 槽位快捷切换条 -->
+    <div class="hp-slot-strip hidden" id="hpSlotStrip"></div>
 
     <!-- 精密对数频响画布 -->
     <div class="canvas-stage" id="canvasStage">
@@ -415,6 +426,19 @@
         <button type="button" class="seg" data-val="hp_spatial">透明空间音频</button>
         <button type="button" class="seg" data-val="hp_cinema">影院沉浸</button>
       </div>
+      <div class="hp-eq-card" id="hpEqQuickRow">
+        <div class="hp-eq-info">
+          <div class="hp-eq-title-row">
+            <span class="opt-name">耳机独立 PEQ</span>
+            <span class="hp-eq-badge" id="hpEqBadge">未配置</span>
+          </div>
+          <div class="opt-desc" id="hpEqSub">仅蓝牙/有线耳机生效，与外放完全隔离</div>
+        </div>
+        <div class="hp-eq-actions">
+          <button type="button" id="btnHpEqEdit" class="chip-btn">调音台编辑</button>
+          <input type="checkbox" id="swHpEqOn" class="switch" aria-label="启用耳机独立 PEQ">
+        </div>
+      </div>
     </div>
 
     <div id="dolbyBody" class="dolby-body v3-divider" style="margin-top:12px;padding-top:12px">
@@ -575,7 +599,7 @@
         <div class="dg"><span>杜比状态</span><strong id="stDolby">—</strong></div>
         <div class="dg"><span>原厂基线</span><strong id="stBaseline">—</strong></div>
         <div class="dg wide"><span>设备自检</span><strong id="stDevice">—</strong></div>
-        <div class="dg wide"><span>蓝牙高清链路</span><strong id="stBtCodec">—</strong></div>
+        <div class="dg wide"><span>外接高清链路</span><strong id="stBtCodec">—</strong></div>
       </div>
 
       <div class="io-btns" style="margin-top:12px">
@@ -588,7 +612,7 @@
     </div>
   </details>
 
-  <footer class="foot">Redmi Note 11T Pro (xaga) 音效 v1.2 · 杜比外放/耳机双场景联动 · 1012H + 1216 定制引擎</footer>
+  <footer class="foot">Redmi Note 11T Pro (xaga) 音效 v1.3 · 杜比外放/耳机双场景联动 · 1012H + 1216 定制引擎</footer>
 </div>
 
 <!-- 浮层：水月雨风格滤波器类型选择菜单 -->
@@ -697,44 +721,82 @@
       <button type="button" class="modal-close" data-close="btCodecModal" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
-      <div class="bt-modal-summary" id="btModalSummary">正在读取蓝牙链路…</div>
+      <div class="bt-telemetry-card" id="btModalSummary">正在读取蓝牙链路…</div>
       <div class="bt-modal-hint hidden" id="btModalHint"></div>
 
-      <div class="block-item" style="margin-top:10px">
+      <div class="block-item bt-sec">
         <div class="bi-head">
           <span class="bi-name">音频编码协议</span>
           <span class="bi-hint">仅显示当前耳机支持的协议</span>
         </div>
-        <div class="seg-bar bt-seg-wrap" id="segBtCodec"></div>
+        <div class="bt-seg-grid" id="segBtCodec"></div>
       </div>
 
-      <div class="block-item v3-divider" style="margin-top:12px;padding-top:12px">
+      <div class="block-item v3-divider bt-sec">
         <div class="bi-head">
           <span class="bi-name">采样率</span>
-          <span class="bi-hint">灰显档位表示当前耳机未开放</span>
+          <span class="bi-hint">灰显表示当前耳机未开放</span>
         </div>
-        <div class="seg-bar bt-seg-wrap" id="segBtSr"></div>
+        <div class="bt-seg-grid cols-3" id="segBtSr"></div>
       </div>
 
-      <div class="block-item v3-divider" style="margin-top:12px;padding-top:12px">
+      <div class="block-item v3-divider bt-sec">
         <div class="bi-head">
           <span class="bi-name">位深</span>
-          <span class="bi-hint">优先 24 bit 可保留更高动态</span>
+          <span class="bi-hint">优先 24 bit 保留更高动态</span>
         </div>
-        <div class="seg-bar bt-seg-wrap" id="segBtBits"></div>
+        <div class="bt-seg-grid cols-3" id="segBtBits"></div>
       </div>
 
-      <div class="block-item v3-divider hidden" id="btQualityBlock" style="margin-top:12px;padding-top:12px">
+      <div class="block-item v3-divider bt-sec hidden" id="btQualityBlock">
         <div class="bi-head">
           <span class="bi-name">码率 / 质量模式</span>
-          <span class="bi-hint" id="btQualityHint">ABR 会随信号自动升降，锁定高码率可防降档</span>
+          <span class="bi-hint" id="btQualityHint">锁定高码率可防自动降档</span>
         </div>
-        <div class="seg-bar bt-seg-wrap" id="segBtQuality"></div>
+        <div class="bt-seg-grid cols-3" id="segBtQuality"></div>
+      </div>
+
+      <div class="bt-auto-opts v3-divider">
+        <label class="bt-opt-card">
+          <div class="opt-txt">
+            <div class="opt-name">重连自动恢复此耳机偏好</div>
+            <div class="opt-desc" id="btSavedSub">按设备独立记忆编码、采样率、位深与码率</div>
+          </div>
+          <input type="checkbox" id="swBtAutoRestore" class="switch" checked>
+        </label>
+        <label class="bt-opt-card">
+          <div class="opt-txt">
+            <div class="opt-name">强干扰智能防卡顿降档</div>
+            <div class="opt-desc">锁高码率遇连续丢包仅降一档，稳定 20 秒后自动回升</div>
+          </div>
+          <input type="checkbox" id="swBtSmartAbr" class="switch">
+        </label>
       </div>
     </div>
     <div class="modal-foot">
       <button type="button" id="btnBtCodecBest" class="btn">拉满耳机最高规格</button>
       <button type="button" class="btn primary" data-close="btCodecModal">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗 4：耳机独立 PEQ / AutoEQ 导入抽屉 -->
+<div id="hpEqModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="hpEqModalTitle">
+  <div class="modal-backdrop" data-close="hpEqModal"></div>
+  <div class="modal-sheet">
+    <div class="modal-head">
+      <h3 id="hpEqModalTitle">耳机独立 PEQ 调音槽</h3>
+      <button type="button" class="modal-close" data-close="hpEqModal" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="bt-telemetry-card" id="hpEqSummary">仅在蓝牙 / 有线耳机连接时生效，与外放 1012H/1216 调音完全隔离</div>
+      <label class="field-label" style="margin-top:10px" for="hpEqText">粘贴 AutoEQ / EqualizerAPO 参数或 freq:gain:Q:type 格式</label>
+      <textarea id="hpEqText" class="hp-eq-textarea" rows="8" placeholder="支持直接粘贴 AutoEQ 参数，例如：&#10;Filter 1: ON PK Fc 105 Hz Gain -2.3 dB Q 0.70&#10;Filter 2: ON LSC Fc 105 Hz Gain 3.5 dB Q 0.70&#10;或模块格式：105:-2.3:0.7:PK"></textarea>
+      <div class="bi-hint" style="margin-top:6px">支持 PK (峰值)、LSC/LS (低架)、HSC/HS (高架)、HP/LP 滤波器；留空保存即清空</div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" id="btnHpEqClear" class="btn">清空</button>
+      <button type="button" id="btnHpEqSave" class="btn primary">解析并启用</button>
     </div>
   </div>
 </div>

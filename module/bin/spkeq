@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # ==============================================================================
-# spkeq —— Redmi Note 11T Pro (xaga) 扬声器音效 v1.2 统一控制接口（供 WebUI / action.sh / 终端调用）
+# spkeq —— Redmi Note 11T Pro (xaga) 扬声器音效 v1.3 统一控制接口（供 WebUI / action.sh / 终端调用）
 # ==============================================================================
 MODDIR="${0%/*}"
 case "$MODDIR" in
@@ -9,6 +9,7 @@ esac
 D="/data/adb/xaga-spk-eq"
 EC="$D/engine.conf"
 CONF="$D/conf"
+HP_CONF="$D/hp_eq.conf"
 SLOTS_DIR="$D/slots"
 SLOTS_IDX="$SLOTS_DIR/index"
 APP_RULES="$D/app_rules.conf"
@@ -33,7 +34,7 @@ eq_pids() {
 
 write_default_engine_conf() {
   cat > "$EC" <<'EOF'
-# Redmi Note 11T Pro (xaga) 扬声器音效 v1.2 引擎配置（修改后实时无爆音生效）
+# Redmi Note 11T Pro (xaga) 扬声器音效 v1.3 引擎配置（修改后实时无爆音生效）
 # 底层引擎: auto=原生1.5ms时域引擎优先(异常自动回退) | fft=兼容模式
 engine_mode=auto
 
@@ -88,6 +89,15 @@ dax_enhance=1
 
 # 外放 / 蓝牙与有线耳机杜比双场景独立记忆自动切换: 1=开 | 0=关
 dolby_scene_auto=1
+
+# 蓝牙耳机按设备记忆并重连自动恢复偏好: 1=开 | 0=关
+bt_auto_restore=1
+
+# 锁高码率遇强干扰智能降一档防卡顿: 1=开 | 0=关
+bt_smart_abr=0
+
+# 耳机独立 PEQ 调音槽开关（默认关以保持纯净直出，开启仅对耳机生效）: 1=开 | 0=关
+hp_eq_on=0
 
 # 三频实时微调偏移（-6.0 .. +6.0 dB）
 bass_trim=0.0
@@ -192,9 +202,21 @@ is_valid_pkg() {
   return 0
 }
 
+b64_decode() {
+  if command -v base64 >/dev/null 2>&1; then
+    base64 -d 2>/dev/null
+  elif command -v toybox >/dev/null 2>&1; then
+    toybox base64 -d 2>/dev/null
+  elif command -v busybox >/dev/null 2>&1; then
+    busybox base64 -d 2>/dev/null
+  else
+    return 127
+  fi
+}
+
 decode_label_b64() {
   [ -n "$1" ] || return 0
-  raw=$(printf '%s' "$1" | base64 -d 2>/dev/null) || return 1
+  raw=$(printf '%s' "$1" | b64_decode) || return 1
   clean=$(printf '%s' "$raw" | tr '\r\n\t' '   ' | sed 's/^ *//;s/ *$//')
   # 限制长度（UTF-8 <= 120 字节，避免半截多字节字符）
   bytes=$(printf '%s' "$clean" | wc -c | tr -d ' ')
@@ -212,6 +234,7 @@ slot_exists() {
 cmd_slot_create() {
   name_b64="$1"
   conf_b64="$2"
+  bind_key="${3:-preset}"
   mkdir -p "$SLOTS_DIR"
   count=0
   if [ -f "$SLOTS_IDX" ]; then
@@ -246,7 +269,7 @@ cmd_slot_create() {
   cfile="$SLOTS_DIR/$next_id.conf"
   ctmp="$cfile.tmp.$$"
   if [ -n "$conf_b64" ]; then
-    printf '%s' "$conf_b64" | base64 -d > "$ctmp" 2>/dev/null || { rm -f "$ctmp"; echo "ERR base64 decode conf"; return 1; }
+    printf '%s' "$conf_b64" | b64_decode > "$ctmp" || { rm -f "$ctmp"; echo "ERR base64 decode conf"; return 1; }
   else
     : > "$ctmp"
   fi
@@ -261,7 +284,12 @@ cmd_slot_create() {
   printf '%s\t%s\n' "$next_id" "$sname" >> "$itmp"
   chmod 644 "$itmp" && mv -f "$itmp" "$SLOTS_IDX"
 
-  set_kv preset "slot:$next_id" >/dev/null || return 1
+  if [ "$bind_key" = "hp_preset" ]; then
+    set_kv hp_preset "slot:$next_id" >/dev/null || return 1
+    set_kv hp_eq_on 1 >/dev/null || return 1
+  else
+    set_kv preset "slot:$next_id" >/dev/null || return 1
+  fi
   echo "OK $next_id"
 }
 
@@ -294,7 +322,7 @@ cmd_slot_save() {
   fi
   mkdir -p "$SLOTS_DIR"
   ctmp="$cfile.tmp.$$"
-  printf '%s' "$conf_b64" | base64 -d > "$ctmp" 2>/dev/null || { rm -f "$ctmp"; echo "ERR base64 decode"; return 1; }
+  printf '%s' "$conf_b64" | b64_decode > "$ctmp" || { rm -f "$ctmp"; echo "ERR base64 decode"; return 1; }
   chmod 644 "$ctmp" && mv -f "$ctmp" "$cfile"
   echo "OK $sid"
 }
@@ -314,6 +342,10 @@ cmd_slot_delete() {
   if [ "$cur_preset" = "slot:$sid" ]; then
     set_kv preset dolby_plus >/dev/null
   fi
+  cur_hp=$(awk -F '=' '/^[[:space:]]*hp_preset[[:space:]]*=/{ v=$2; gsub(/[[:space:]]/, "", v); print v }' "$EC" | tail -n 1)
+  if [ "$cur_hp" = "slot:$sid" ]; then
+    set_kv hp_preset hp_custom >/dev/null
+  fi
   # 清理指向该槽位的应用规则
   if [ -f "$APP_RULES" ]; then
     rtmp="$APP_RULES.tmp.$$"
@@ -330,6 +362,7 @@ cmd_app_set() {
   lbl_b64="$4"
   vpct="${5:--1}"
   mmode="${6:-}"
+  btmode="${7:-}"
   is_valid_pkg "$pkg" || { echo "ERR invalid package"; return 1; }
   if [ "$tgt" != "bypass" ]; then
     is_valid_preset_val "$tgt" || { echo "ERR invalid target"; return 1; }
@@ -352,6 +385,11 @@ cmd_app_set() {
     standard|night|cinema) ;;
     *) echo "ERR invalid mbc_mode"; return 1 ;;
   esac
+  case "$btmode" in
+    ""|follow) btmode="" ;;
+    lowlat|hires) ;;
+    *) echo "ERR invalid bt_mode"; return 1 ;;
+  esac
   lbl=""
   if [ -n "$lbl_b64" ]; then
     lbl=$(decode_label_b64 "$lbl_b64") || { echo "ERR invalid label"; return 1; }
@@ -360,14 +398,14 @@ cmd_app_set() {
 
   rtmp="$APP_RULES.tmp.$$"
   if [ -f "$APP_RULES" ]; then
-    APP_LABEL="$lbl" awk -F '\t' -v OFS='\t' -v p="$pkg" -v t="$tgt" -v fm="$fms" -v vp="$vpct" -v mm="$mmode" '
+    APP_LABEL="$lbl" awk -F '\t' -v OFS='\t' -v p="$pkg" -v t="$tgt" -v fm="$fms" -v vp="$vpct" -v mm="$mmode" -v bm="$btmode" '
       BEGIN { found=0 }
-      $1 == p { print p, t, fm, ENVIRON["APP_LABEL"], vp, mm; found=1; next }
+      $1 == p { print p, t, fm, ENVIRON["APP_LABEL"], vp, mm, bm; found=1; next }
       NF > 0 { print }
-      END { if (!found) print p, t, fm, ENVIRON["APP_LABEL"], vp, mm }
+      END { if (!found) print p, t, fm, ENVIRON["APP_LABEL"], vp, mm, bm }
     ' "$APP_RULES" > "$rtmp"
   else
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$tgt" "$fms" "$lbl" "$vpct" "$mmode" > "$rtmp"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$tgt" "$fms" "$lbl" "$vpct" "$mmode" "$btmode" > "$rtmp"
   fi
   chmod 644 "$rtmp" && mv -f "$rtmp" "$APP_RULES"
   echo "OK $pkg=$tgt"
@@ -423,7 +461,7 @@ print_app_rules_json() {
   printf '['
   first=1
   if [ -f "$APP_RULES" ]; then
-    while IFS="$TAB" read -r rpkg rtgt rfm rlbl rvp rmm || [ -n "$rpkg" ]; do
+    while IFS="$TAB" read -r rpkg rtgt rfm rlbl rvp rmm rbm || [ -n "$rpkg" ]; do
       case "$rpkg" in ''|'#'*) continue ;; esac
       is_valid_pkg "$rpkg" || continue
       case "$rfm" in 10|20|40) ;; *) rfm=0 ;; esac
@@ -432,6 +470,7 @@ print_app_rules_json() {
         rvp=-1
       fi
       case "$rmm" in standard|night|cinema) ;; *) rmm="" ;; esac
+      case "$rbm" in lowlat|hires) ;; *) rbm="" ;; esac
       if [ "$first" -eq 0 ]; then printf ','; fi
       first=0
       printf '{"pkg":'
@@ -442,6 +481,8 @@ print_app_rules_json() {
       json_escape_str "$rlbl"
       printf ',"volPct":%s,"mbcMode":' "$rvp"
       json_escape_str "$rmm"
+      printf ',"btMode":'
+      json_escape_str "$rbm"
       printf '}'
     done < "$APP_RULES"
   fi
@@ -466,9 +507,15 @@ set_kv() {
       echo "$val" | grep -Eq '^-?[0-3](\.[0-9]+)?$' || { echo "ERR invalid balance"; return 1; } ;;
     preset)
       is_valid_preset_val "$val" || { echo "ERR invalid preset"; return 1; } ;;
+    hp_preset)
+      case "$val" in
+        hp_custom|custom) ;;
+        slot:*) is_valid_slot_id "${val#slot:}" || { echo "ERR invalid hp_preset"; return 1; } ;;
+        *) echo "ERR invalid hp_preset"; return 1 ;;
+      esac ;;
     drive)
       case "$val" in 0|1|2) ;; *) echo "ERR invalid drive"; return 1;; esac ;;
-    mbc|vol_adapt|asym|smooth_custom|app_auto|notify_status|dax_enhance|dolby_scene_auto)
+    mbc|vol_adapt|asym|smooth_custom|app_auto|notify_status|dax_enhance|dolby_scene_auto|bt_auto_restore|bt_smart_abr|hp_eq_on)
       case "$val" in 0|1) ;; *) echo "ERR invalid bool"; return 1;; esac ;;
     frame_ms)
       case "$val" in 10|20|40) ;; *) echo "ERR invalid frame_ms"; return 1;; esac ;;
@@ -481,6 +528,15 @@ set_kv() {
       echo "$val" | grep -Eq '^-?[0-9]+(\.[0-9]+)?$' || { echo "ERR invalid trim"; return 1; } ;;
     limiter)
       echo "$val" | grep -Eq '^(auto|off|-99|-?[0-9]+(\.[0-9]+)?)$' || { echo "ERR invalid limiter"; return 1; } ;;
+    wired_name)
+      val=$(printf '%s' "$val" | tr -d '\r\n' | cut -c1-36) ;;
+    wired_name_b64)
+      key="wired_name"
+      if [ -n "$val" ] && [ "$val" != "-" ]; then
+        val=$(printf '%s' "$val" | b64_decode | tr -d '\r\n' | cut -c1-36)
+      else
+        val=""
+      fi ;;
     *)
       echo "ERR unknown key: $key"; return 1 ;;
   esac
@@ -526,6 +582,8 @@ cmd_get() {
   json_escape_file "$EC"
   printf ',\n  "customConf": '
   json_escape_file "$CONF"
+  printf ',\n  "hpConf": '
+  json_escape_file "$HP_CONF"
   printf ',\n  "customMbc": '
   json_escape_file "$MBC"
   printf ',\n  "slots": '
@@ -602,7 +660,7 @@ case "$cmd" in
     set_kv preset "$1"
     ;;
   slot-create)
-    cmd_slot_create "$1" "$2" || exit 1
+    cmd_slot_create "$1" "$2" "$3" || exit 1
     ;;
   slot-rename)
     [ $# -ge 2 ] || { echo "Usage: spkeq slot-rename <id> <name_b64>"; exit 1; }
@@ -617,8 +675,8 @@ case "$cmd" in
     cmd_slot_delete "$1" || exit 1
     ;;
   app-set)
-    [ $# -ge 3 ] || { echo "Usage: spkeq app-set <pkg> <target> <frameMs> [label_b64] [volPct] [mbcMode]"; exit 1; }
-    cmd_app_set "$1" "$2" "$3" "$4" "$5" "$6" || exit 1
+    [ $# -ge 3 ] || { echo "Usage: spkeq app-set <pkg> <target> <frameMs> [label_b64] [volPct] [mbcMode] [btMode]"; exit 1; }
+    cmd_app_set "$1" "$2" "$3" "$4" "$5" "$6" "$7" || exit 1
     ;;
   app-del)
     [ -n "$1" ] || { echo "Usage: spkeq app-del <pkg>"; exit 1; }
@@ -633,16 +691,26 @@ case "$cmd" in
   set-conf-b64)
     [ -n "$1" ] || { echo "ERR empty payload"; exit 1; }
     tmp="$CONF.tmp.$$"
-    printf '%s' "$1" | base64 -d > "$tmp" 2>/dev/null || { rm -f "$tmp"; echo "ERR base64 decode"; exit 1; }
+    printf '%s' "$1" | b64_decode > "$tmp" || { rm -f "$tmp"; echo "ERR base64 decode"; exit 1; }
     chmod 644 "$tmp" && mv -f "$tmp" "$CONF"
     echo "OK conf updated"
+    ;;
+  set-hp-conf-b64)
+    tmp="$HP_CONF.tmp.$$"
+    if [ -z "$1" ]; then
+      : > "$tmp"
+    else
+      printf '%s' "$1" | b64_decode > "$tmp" || { rm -f "$tmp"; echo "ERR base64 decode"; exit 1; }
+    fi
+    chmod 644 "$tmp" && mv -f "$tmp" "$HP_CONF"
+    echo "OK hp conf updated"
     ;;
   set-mbc-b64)
     tmp="$MBC.tmp.$$"
     if [ -z "$1" ]; then
       : > "$tmp"
     else
-      printf '%s' "$1" | base64 -d > "$tmp" 2>/dev/null || { rm -f "$tmp"; echo "ERR base64 decode"; exit 1; }
+      printf '%s' "$1" | b64_decode > "$tmp" || { rm -f "$tmp"; echo "ERR base64 decode"; exit 1; }
     fi
     chmod 644 "$tmp" && mv -f "$tmp" "$MBC"
     echo "OK mbc updated"
@@ -680,6 +748,11 @@ case "$cmd" in
     ;;
   btcodec)
     [ -f "$MODDIR/spk-eq.dex" ] || { echo "ERR missing dex"; exit 1; }
+    bt_nosave=0
+    if [ "$1" = "--nosave" ]; then
+      bt_nosave=1
+      shift
+    fi
     if [ "$1" = "best" ]; then
       bt_args="best"
     else
@@ -700,6 +773,13 @@ case "$cmd" in
     fi
     out=$(su 1000 -c "CLASSPATH=$bt_dex /system/bin/app_process /system/bin DynEqService --set-bt-codec $bt_args" 2>&1)
     rc=$?
+    if [ "$rc" -eq 0 ] && [ "$bt_nosave" -eq 0 ]; then
+      parsed=$(echo "$out" | awk '/OK_BTCODEC/{t="";sr="";bt="";s1="";for(i=1;i<=NF;i++){if($i~/^type=/)t=substr($i,6);if($i~/^srMask=/)sr=substr($i,8);if($i~/^bitsMask=/)bt=substr($i,10);if($i~/^s1=/)s1=substr($i,4);} if(t!="") print t,sr,bt,s1}')
+      if [ -n "$parsed" ]; then
+        printf '%s\n' "$parsed" > "$D/bt_save_pref.flag"
+        chmod 666 "$D/bt_save_pref.flag" 2>/dev/null
+      fi
+    fi
     sleep 0.4
     : > "$D/bt_refresh.flag"
     chmod 666 "$D/bt_refresh.flag" 2>/dev/null
@@ -732,14 +812,14 @@ case "$cmd" in
     : > "$MBC"
     printf 'auto\n' > "$LIM"
     start_service
-    echo "OK reset to xaga v1.2 defaults"
+    echo "OK reset to xaga v1.3 defaults"
     ;;
   logs)
     n="${1:-40}"
     [ -f "$LOG" ] && tail -n "$n" "$LOG" || echo "(no logs)"
     ;;
   *)
-    echo "spkeq xaga v1.2 — get | status | set K V | set-multi K=V... | preset NAME | dolby K [V] | slot-create/rename/save/delete | app-set/del | apps | apps-refresh | toggle | master on|off | all-devices 0|1 | pa-reset | native-reset | restart | reset | logs [N]"
+    echo "spkeq xaga v1.3 — get | status | set K V | set-multi K=V... | preset NAME | dolby K [V] | btcodec ... | set-hp-conf-b64 B64 | slot-create/rename/save/delete | app-set/del | apps | apps-refresh | toggle | master on|off | all-devices 0|1 | pa-reset | native-reset | restart | reset | logs [N]"
     exit 1
     ;;
 esac

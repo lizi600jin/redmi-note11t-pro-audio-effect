@@ -32,6 +32,10 @@ fi
 
 mkdir -p "$D" 2>/dev/null
 log() { echo "$(date '+%m-%d %H:%M:%S' 2>/dev/null || echo boot)  $*" >> "$LOG" 2>/dev/null; }
+set_selinux_ctx() {
+  # 优先 1:1 沿用原文件 SELinux 标签（兼容各类第三方/类原生 ROM），失败时回退标准上下文
+  chcon --reference="$2" "$1" 2>/dev/null || chcon "$3" "$1" 2>/dev/null || true
+}
 
 if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 16384 ]; then
   tail -n 60 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG" 2>/dev/null
@@ -79,6 +83,7 @@ if [ -f "$EC" ]; then
   fi
 fi
 DAX_MOUNTED=0
+POLICY_HIRES=0
 write_baseline_conf() {
   cat > "$BASELINE_CONF.tmp" <<EOF
 baseline_status=$BASELINE_STATUS
@@ -86,6 +91,7 @@ baseline_sdk=$SDK_VER
 baseline_sha256=$DAX_SHA
 expected_sha256=$DAX_EXPECTED_SHA
 dax_enhanced=$DAX_MOUNTED
+policy_hires=$POLICY_HIRES
 device_codename=$DEV_CODENAME
 is_xaga=$IS_XAGA
 EOF
@@ -147,7 +153,8 @@ cp -f "$SO_SRC" "$STAGE/so/libspkeq.so" 2>/dev/null || {
 chown 0:0 "$STAGE/so" "$STAGE/so/libspkeq.so" 2>/dev/null
 chmod 0755 "$STAGE/so" 2>/dev/null
 chmod 0644 "$STAGE/so/libspkeq.so" 2>/dev/null
-chcon u:object_r:vendor_file:s0 "$STAGE/so" "$STAGE/so/libspkeq.so" 2>/dev/null || true
+set_selinux_ctx "$STAGE/so" "$FX_DIR" "u:object_r:vendor_file:s0"
+set_selinux_ctx "$STAGE/so/libspkeq.so" "$FX_DIR" "u:object_r:vendor_file:s0"
 
 # 1) 挂载 /vendor/lib64/soundfx（优先只读 overlay，失败则回退 tmpfs 逐文件 bind 镜像）
 FX_MOUNTED=0
@@ -161,7 +168,10 @@ else
   chown 0:0 "$STAGE/mirror" "$STAGE/mirror"/*.so 2>/dev/null
   chmod 0755 "$STAGE/mirror" 2>/dev/null
   chmod 0644 "$STAGE/mirror"/*.so 2>/dev/null
-  chcon u:object_r:vendor_file:s0 "$STAGE/mirror" "$STAGE/mirror"/*.so 2>/dev/null || true
+  set_selinux_ctx "$STAGE/mirror" "$FX_DIR" "u:object_r:vendor_file:s0"
+  for f in "$STAGE/mirror"/*.so; do
+    [ -f "$f" ] && set_selinux_ctx "$f" "$FX_DIR" "u:object_r:vendor_file:s0"
+  done
   so_cnt=$(ls "$STAGE/mirror"/*.so 2>/dev/null | wc -l | tr -dc '0-9')
   if [ "${so_cnt:-0}" -ge 2 ] && [ -s "$STAGE/mirror/libspkeq.so" ] && mount --bind "$STAGE/mirror" "$FX_DIR" 2>/dev/null; then
     FX_MOUNTED=1
@@ -204,7 +214,7 @@ fi
 
 chown 0:0 "$XML_NEW" 2>/dev/null
 chmod 0644 "$XML_NEW" 2>/dev/null
-chcon u:object_r:vendor_configs_file:s0 "$XML_NEW" 2>/dev/null || true
+set_selinux_ctx "$XML_NEW" "$XML_ORIG" "u:object_r:vendor_configs_file:s0"
 
 if mount --bind "$XML_NEW" "$XML_ORIG" 2>/dev/null; then
   printf '1\n' > "$STAGE/mounted" 2>/dev/null
@@ -216,13 +226,24 @@ else
   exit 0
 fi
 
-# 3) 无损挂载外放增强版 dax-default.xml（A14 原厂匹配、跨版本原厂 vendor 或合法 DAX3 v3 官改/移植包均放行；蓝牙/耳机原厂不动）
-if { [ "$BASELINE_STATUS" = "ok" ] || [ "$BASELINE_STATUS" = "ok_sdk_diff" ] || [ "$BASELINE_STATUS" = "compat" ]; } && [ "$DAX_ENH_ENABLED" -eq 1 ] && [ -s "$DAX_ENH_SRC" ]; then
+# 3) 无损挂载外放增强版 dax-default.xml
+# 仅在原厂指纹完全匹配 (ok/ok_sdk_diff) 或确认是小米杜比音频栈的 compat 固件上启用；
+# 类原生/第三方 ROM 若刷入了外部移植杜比，保留其原版 dax-default.xml 不覆盖，防止跨系统配置冲突
+IS_MIUI_DOLBY=0
+if [ "$BASELINE_STATUS" = "ok" ] || [ "$BASELINE_STATUS" = "ok_sdk_diff" ]; then
+  IS_MIUI_DOLBY=1
+elif [ -n "$(getprop ro.vendor.audio.device.dbcom 2>/dev/null)" ] \
+  || [ -n "$(getprop ro.miui.ui.version.name 2>/dev/null)" ] \
+  || [ -n "$(getprop ro.mi.os.version.name 2>/dev/null)" ]; then
+  IS_MIUI_DOLBY=1
+fi
+if { [ "$BASELINE_STATUS" = "ok" ] || [ "$BASELINE_STATUS" = "ok_sdk_diff" ] || { [ "$BASELINE_STATUS" = "compat" ] && [ "$IS_MIUI_DOLBY" -eq 1 ]; }; } \
+   && [ "$DAX_ENH_ENABLED" -eq 1 ] && [ -s "$DAX_ENH_SRC" ]; then
   DAX_NEW="$STAGE/dax-default.xml"
   if cp -f "$DAX_ENH_SRC" "$DAX_NEW" 2>/dev/null; then
     chown 0:0 "$DAX_NEW" 2>/dev/null
     chmod 0644 "$DAX_NEW" 2>/dev/null
-    chcon u:object_r:vendor_configs_file:s0 "$DAX_NEW" 2>/dev/null || true
+    set_selinux_ctx "$DAX_NEW" "$DAX_ORIG" "u:object_r:vendor_configs_file:s0"
     # 设置固定新时间戳（区别于原厂 2009-01-01），确保 dms 检测到签名更新并平滑刷新 dax_sqlite3.db
     touch -d "2026-12-10 00:00:00" "$DAX_NEW" 2>/dev/null || touch "$DAX_NEW" 2>/dev/null || true
     if mount --bind "$DAX_NEW" "$DAX_ORIG" 2>/dev/null; then
@@ -232,6 +253,77 @@ if { [ "$BASELINE_STATUS" = "ok" ] || [ "$BASELINE_STATUS" = "ok_sdk_diff" ] || 
     else
       log "WARN: mount --bind on $DAX_ORIG failed (continuing with stock dax-default.xml)"
     fi
+  fi
+elif [ "$BASELINE_STATUS" = "compat" ] && [ "$IS_MIUI_DOLBY" -ne 1 ]; then
+  log "SKIP: third-party/AOSP Dolby stack detected, keeping ROM dax-default.xml untouched"
+fi
+
+# 4) 有线 3.5mm (最高 192kHz) + USB-C 小尾巴 (最高 384kHz) 防重采样扩展
+# 兼容主配置与类原生拆分配置 (primary_audio_policy_configuration.xml)，以及空格/逗号分隔采样率
+POL_ORIG=""
+for cand in \
+  /vendor/etc/audio_policy_configuration.xml \
+  /odm/etc/audio_policy_configuration.xml \
+  /vendor/etc/primary_audio_policy_configuration.xml \
+  /odm/etc/primary_audio_policy_configuration.xml; do
+  if [ -f "$cand" ] && grep -Eq '<mixPort[[:space:]]+name="(primary output|deep_buffer|fast)"' "$cand" 2>/dev/null; then
+    POL_ORIG="$cand"
+    break
+  fi
+done
+WIRED_HIRES_ENABLED=1
+if [ -f "$EC" ]; then
+  wh=$(awk -F '=' '/^[[:space:]]*wired_hires[[:space:]]*=/{ v=$2; gsub(/[[:space:]\r]/, "", v); print tolower(v) }' "$EC" 2>/dev/null | tail -n 1)
+  if [ "$wh" = "0" ] || [ "$wh" = "false" ] || [ "$wh" = "off" ]; then
+    WIRED_HIRES_ENABLED=0
+  fi
+fi
+if [ "$WIRED_HIRES_ENABLED" -eq 1 ] && [ -n "$POL_ORIG" ] && [ -f "$POL_ORIG" ]; then
+  umount -l "$POL_ORIG" 2>/dev/null || true
+  POL_NEW="$STAGE/audio_policy_configuration.xml"
+  awk '
+    /<mixPort[[:space:]]+name="(primary output|deep_buffer|fast)"/ { in_mix = 1 }
+    /<devicePort[[:space:]]+tagName="(Wired Headset|Wired Headphones)"/ { in_wired = 1 }
+    {
+      if (in_mix) {
+        if ($0 ~ /samplingRates="44100 48000"/) {
+          sub(/samplingRates="44100 48000"/, "samplingRates=\"44100 48000 88200 96000 176400 192000 352800 384000\"")
+        } else if ($0 ~ /samplingRates="44100,48000"/) {
+          sub(/samplingRates="44100,48000"/, "samplingRates=\"44100,48000,88200,96000,176400,192000,352800,384000\"")
+        }
+      } else if (in_wired) {
+        if ($0 ~ /samplingRates="44100 48000"/) {
+          sub(/samplingRates="44100 48000"/, "samplingRates=\"44100 48000 88200 96000 176400 192000\"")
+        } else if ($0 ~ /samplingRates="44100,48000"/) {
+          sub(/samplingRates="44100,48000"/, "samplingRates=\"44100,48000,88200,96000,176400,192000\"")
+        }
+      }
+      print
+    }
+    /<\/mixPort>/ { in_mix = 0 }
+    /<\/devicePort>/ { in_wired = 0 }
+  ' "$POL_ORIG" > "$POL_NEW" 2>/dev/null
+  pol_orig_sz=$(wc -c < "$POL_ORIG" 2>/dev/null || echo 0)
+  pol_new_sz=$(wc -c < "$POL_NEW" 2>/dev/null || echo 0)
+  if [ "$pol_new_sz" -gt "$pol_orig_sz" ] \
+     && grep -Eq '88200[ ,]96000[ ,]176400[ ,]192000' "$POL_NEW" 2>/dev/null \
+     && grep -Eq '</(audioPolicyConfiguration|module)>' "$POL_NEW" 2>/dev/null; then
+    chown 0:0 "$POL_NEW" 2>/dev/null
+    chmod 0644 "$POL_NEW" 2>/dev/null
+    set_selinux_ctx "$POL_NEW" "$POL_ORIG" "u:object_r:vendor_configs_file:s0"
+    if mount --bind "$POL_NEW" "$POL_ORIG" 2>/dev/null; then
+      POLICY_HIRES=1
+      write_baseline_conf
+      log "OK: wired(192k)/USB(384k) Hi-Res policy bound on $POL_ORIG (orig=$pol_orig_sz new=$pol_new_sz)"
+    else
+      log "WARN: mount --bind on $POL_ORIG failed"
+    fi
+  elif grep -Eq '192000|384000' "$POL_ORIG" 2>/dev/null; then
+    POLICY_HIRES=1
+    write_baseline_conf
+    log "OK: ROM policy $POL_ORIG already includes Hi-Res rates, no patch needed"
+  else
+    log "SKIP: audio_policy Hi-Res patch not needed or sanity check failed (orig=$pol_orig_sz new=$pol_new_sz)"
   fi
 fi
 

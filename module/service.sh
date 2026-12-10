@@ -75,9 +75,9 @@ if [ -f "$PENDING" ]; then
     printf 'fused_hal_unstable\n' > "$DISABLED"
     rm -f "$PENDING"
     if command -v nsenter >/dev/null 2>&1; then
-      nsenter -t 1 -m -- /system/bin/sh -c 'umount -l /vendor/etc/dolby/dax-default.xml /odm/etc/dolby/dax-default.xml /vendor/etc/audio_effects.xml /odm/etc/audio_effects.xml /vendor/lib64/soundfx 2>/dev/null || true'
+      nsenter -t 1 -m -- /system/bin/sh -c 'umount -l /vendor/etc/dolby/dax-default.xml /odm/etc/dolby/dax-default.xml /vendor/etc/audio_effects.xml /odm/etc/audio_effects.xml /vendor/etc/audio_policy_configuration.xml /odm/etc/audio_policy_configuration.xml /vendor/etc/primary_audio_policy_configuration.xml /odm/etc/primary_audio_policy_configuration.xml /vendor/lib64/soundfx 2>/dev/null || true'
     else
-      umount -l /vendor/etc/dolby/dax-default.xml /odm/etc/dolby/dax-default.xml /vendor/etc/audio_effects.xml /odm/etc/audio_effects.xml /vendor/lib64/soundfx 2>/dev/null || true
+      umount -l /vendor/etc/dolby/dax-default.xml /odm/etc/dolby/dax-default.xml /vendor/etc/audio_effects.xml /odm/etc/audio_effects.xml /vendor/etc/audio_policy_configuration.xml /odm/etc/audio_policy_configuration.xml /vendor/etc/primary_audio_policy_configuration.xml /odm/etc/primary_audio_policy_configuration.xml /vendor/lib64/soundfx 2>/dev/null || true
     fi
     rm -f "$STAGE/mounted" 2>/dev/null
     stop vendor.audio-hal 2>/dev/null || true

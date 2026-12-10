@@ -4,6 +4,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.audiofx.AudioEffect;
 import android.media.audiofx.DynamicsProcessing;
+import android.os.FileObserver;
 import java.io.*;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -32,11 +33,11 @@ import java.util.*;
  */
 public class DynEqService {
 
-    static final String VERSION = "v1.2.0";
+    static final String VERSION = "v1.3.0";
     static final int SESSION = 0;
     static final int CHANNELS = 2;
-    static final int MAX_CUSTOM_POINTS = 64;
-    static final int MAX_ENGINE_BANDS = 120;
+    static final int MAX_CUSTOM_POINTS = 256;
+    static final int MAX_ENGINE_BANDS = 256;
 
     static final UUID NATIVE_TYPE_UUID = UUID.fromString("e5a71400-5b2e-11ef-8a01-0242ac130003");
     static final UUID NATIVE_IMPL_UUID = UUID.fromString("e5a71401-5b2e-11ef-8a01-0242ac130003");
@@ -51,6 +52,7 @@ public class DynEqService {
     static final String DOLBY_CMD = DIR + "/dolby_cmd";
     static final String DOLBY_SCENES_CONF = DIR + "/dolby_scenes.conf";
     static final String CONF = DIR + "/conf";
+    static final String HP_EQ_CONF = DIR + "/hp_eq.conf";
     static final String SLOTS_DIR = DIR + "/slots";
     static final String APP_RULES_CONF = DIR + "/app_rules.conf";
     static final String APPS_CACHE_JSON = DIR + "/apps_cache.json";
@@ -160,11 +162,11 @@ public class DynEqService {
     }
 
     static boolean isCustomPreset(String p) {
-        return "custom".equals(p) || isValidSlotPreset(p);
+        return "custom".equals(p) || "hp_custom".equals(p) || isValidSlotPreset(p);
     }
 
     static boolean isValidPresetValue(String p) {
-        return isBuiltinPreset(p) || isCustomPreset(p);
+        return isBuiltinPreset(p) || "custom".equals(p) || isValidSlotPreset(p);
     }
 
     static boolean isValidAppTarget(String t) {
@@ -172,6 +174,7 @@ public class DynEqService {
     }
 
     static String resolveCustomEqPath(String preset) {
+        if ("hp_custom".equals(preset)) return HP_EQ_CONF;
         if (isValidSlotPreset(preset)) {
             return SLOTS_DIR + "/" + preset.substring(5) + ".conf";
         }
@@ -213,14 +216,16 @@ public class DynEqService {
         final String label;
         final int volPct;      // -1=跟随当前音量, 0..100=进入自动设定并在退出时恢复
         final String mbcMode;  // ""=跟随全局, standard|night|cinema
+        final String btMode;   // ""=不干预, lowlat=蓝牙低延迟, hires=蓝牙高音质
 
-        AppRule(String pkg, String target, int frameMs, String label, int volPct, String mbcMode) {
+        AppRule(String pkg, String target, int frameMs, String label, int volPct, String mbcMode, String btMode) {
             this.pkg = pkg;
             this.target = target;
             this.frameMs = frameMs;
             this.label = (label == null || label.isEmpty()) ? pkg : label;
             this.volPct = (volPct >= 0 && volPct <= 100) ? volPct : -1;
             this.mbcMode = isValidMbcMode(mbcMode) ? mbcMode : "";
+            this.btMode = ("lowlat".equals(btMode) || "hires".equals(btMode)) ? btMode : "";
         }
     }
 
@@ -237,7 +242,7 @@ public class DynEqService {
         for (String raw : txt.split("\n")) {
             String line = raw.replace("\r", "").trim();
             if (line.isEmpty() || line.startsWith("#")) continue;
-            String[] parts = line.split("\t", 6);
+            String[] parts = line.split("\t", 7);
             if (parts.length < 2) continue;
             String pkg = parts[0].trim();
             String target = parts[1].trim().toLowerCase(Locale.US);
@@ -262,7 +267,12 @@ public class DynEqService {
                 String mm = parts[5].trim().toLowerCase(Locale.US);
                 if (isValidMbcMode(mm)) mbcMode = mm;
             }
-            map.put(pkg, new AppRule(pkg, target, fm, label, volPct, mbcMode));
+            String btMode = "";
+            if (parts.length >= 7) {
+                String bm = parts[6].trim().toLowerCase(Locale.US);
+                if ("lowlat".equals(bm) || "hires".equals(bm)) btMode = bm;
+            }
+            map.put(pkg, new AppRule(pkg, target, fm, label, volPct, mbcMode, btMode));
         }
         return map;
     }
@@ -287,6 +297,11 @@ public class DynEqService {
         boolean notifyStatus = true;    // 通知栏实时状态常驻显示（音效/杜比/横竖屏角度）
         boolean daxEnhance = true;      // 是否无损挂载外放增强版 dax-default.xml（下次重启生效）
         boolean dolbySceneAuto = true;  // 外放 / 蓝牙与有线耳机杜比双场景独立记忆自动切换
+        boolean btAutoRestore = true;   // 蓝牙耳机按设备记忆并在重连时自动恢复编码/采样率/码率偏好
+        boolean btSmartAbr = false;     // 锁高码率遇强干扰连续丢包时智能降一档防卡顿，稳定后自动回升
+        boolean hpEqOn = false;         // 耳机独立 PEQ 调音槽开关（默认关以保持纯净直出，开启仅对耳机生效）
+        String hpPreset = "hp_custom";  // 耳机纯净 EQ 槽位（hp_custom | custom | slot:s<N>）
+        String wiredName = "";          // 3.5mm 有线耳机自定义名称（如：水月雨 竹 3；留空显示默认）
         float bassTrim = 0f;            // -6..+6 dB
         float midTrim = 0f;             // -6..+6 dB
         float trebleTrim = 0f;          // -6..+6 dB
@@ -297,6 +312,17 @@ public class DynEqService {
         float[] customGain = new float[0];
         float[] customQ = new float[0];
         int[] customType = new int[0];  // 0=PK, 1=LS, 2=HS, 3=HP, 4=LP
+        // 槽位级增幅器/动态处理覆盖（来自 #@preamp / #@bal / #@limiter / #@mbc 注释指令，1:1 还原 FlowMix 配置）
+        float slotPreampDb = 0f;
+        float slotBalDb = 0f;
+        boolean slotLimSet = false;
+        boolean slotLimOn = true;
+        float slotLimThr = -1f;
+        float slotLimRatio = 16f;
+        float slotLimAtk = 1.5f;
+        float slotLimRel = 50f;
+        float slotLimPost = 0f;
+        List<float[]> slotMbc = new ArrayList<>();
         List<float[]> customMbc = new ArrayList<>(); // [fq, thr, ratio, att, rel, knee, preG, postG]
         boolean limiterSetInEngine = false;
         boolean limiterOverride = false;
@@ -328,6 +354,11 @@ public class DynEqService {
             d.notifyStatus = this.notifyStatus;
             d.daxEnhance = this.daxEnhance;
             d.dolbySceneAuto = this.dolbySceneAuto;
+            d.btAutoRestore = this.btAutoRestore;
+            d.btSmartAbr = this.btSmartAbr;
+            d.hpEqOn = this.hpEqOn;
+            d.hpPreset = this.hpPreset;
+            d.wiredName = this.wiredName;
             d.bassTrim = this.bassTrim;
             d.midTrim = this.midTrim;
             d.trebleTrim = this.trebleTrim;
@@ -345,6 +376,16 @@ public class DynEqService {
                     d.customGain = this.customGain;
                     d.customQ = this.customQ;
                     d.customType = this.customType;
+                    d.slotPreampDb = this.slotPreampDb;
+                    d.slotBalDb = this.slotBalDb;
+                    d.slotLimSet = this.slotLimSet;
+                    d.slotLimOn = this.slotLimOn;
+                    d.slotLimThr = this.slotLimThr;
+                    d.slotLimRatio = this.slotLimRatio;
+                    d.slotLimAtk = this.slotLimAtk;
+                    d.slotLimRel = this.slotLimRel;
+                    d.slotLimPost = this.slotLimPost;
+                    d.slotMbc = this.slotMbc;
                 } else {
                     loadCustomEqFromFile(d, resolveCustomEqPath(overridePreset));
                 }
@@ -365,6 +406,26 @@ public class DynEqService {
             d.balLand = 0f;
             d.hpfHz = 0f;
             d.paDrive = 0;
+            return d;
+        }
+
+        /** 耳机独立 PEQ 副本：加载 hpPreset（支持 16 槽位或 hp_eq.conf），严格零微扬声器补偿/非对称/虚拟低音/拓宽 */
+        EngineConfig deriveForHeadphonePeq() {
+            String target = isCustomPreset(this.hpPreset) ? this.hpPreset : "hp_custom";
+            EngineConfig d = this.deriveWith(target, this.frameMs, this.mbcMode);
+            d.drive = 0;
+            d.vbass = 0;
+            d.width = 0;
+            d.mbcEnabled = false;
+            d.volAdapt = false;
+            d.asym = false;
+            d.balPort = 0f;
+            d.balLand = 0f;
+            d.hpfHz = 0f;
+            d.paDrive = 0;
+            d.bassTrim = 0f;
+            d.midTrim = 0f;
+            d.trebleTrim = 0f;
             return d;
         }
 
@@ -391,6 +452,17 @@ public class DynEqService {
                 sb.append("|lim=AUTO");
             }
             if (isCustomPreset(preset)) {
+                if (Math.abs(slotPreampDb) > 0.005f) sb.append(String.format(Locale.US, "|sp=%.2f", slotPreampDb));
+                if (Math.abs(slotBalDb) > 0.005f) sb.append(String.format(Locale.US, "|sb=%.2f", slotBalDb));
+                if (slotLimSet) {
+                    sb.append("|slim=").append(slotLimOn
+                            ? String.format(Locale.US, "%.2f:%.2f:%.2f:%.1f:%.2f", slotLimThr, slotLimRatio, slotLimAtk, slotLimRel, slotLimPost)
+                            : "OFF");
+                }
+                if (!slotMbc.isEmpty()) {
+                    sb.append("|smbc=").append(slotMbc.size());
+                    for (float[] m : slotMbc) sb.append(':').append(Math.round(m[0])).append('/').append(String.format(Locale.US, "%.1f", m[1]));
+                }
                 sb.append(customIsPeq ? "|peq=" : "|c=");
                 for (int i = 0; i < customFreq.length; i++) {
                     sb.append(Math.round(customFreq[i])).append(':')
@@ -512,6 +584,23 @@ public class DynEqService {
                         case "dolby_scene_auto":
                             c.dolbySceneAuto = !v.equals("0") && !v.equalsIgnoreCase("false") && !v.equalsIgnoreCase("off");
                             break;
+                        case "bt_auto_restore":
+                            c.btAutoRestore = !v.equals("0") && !v.equalsIgnoreCase("false") && !v.equalsIgnoreCase("off");
+                            break;
+                        case "bt_smart_abr":
+                            c.btSmartAbr = !v.equals("0") && !v.equalsIgnoreCase("false") && !v.equalsIgnoreCase("off");
+                            break;
+                        case "hp_eq_on":
+                            c.hpEqOn = !v.equals("0") && !v.equalsIgnoreCase("false") && !v.equalsIgnoreCase("off");
+                            break;
+                        case "hp_preset": {
+                            String hpVal = v.toLowerCase(Locale.US);
+                            if (isCustomPreset(hpVal)) c.hpPreset = hpVal;
+                            break;
+                        }
+                        case "wired_name":
+                            c.wiredName = v.length() > 36 ? v.substring(0, 36) : v;
+                            break;
                         case "bass_trim":
                             c.bassTrim = clamp(Float.parseFloat(v), -6f, 6f);
                             break;
@@ -587,6 +676,16 @@ public class DynEqService {
         c.customGain = new float[0];
         c.customQ = new float[0];
         c.customType = new int[0];
+        c.slotPreampDb = 0f;
+        c.slotBalDb = 0f;
+        c.slotLimSet = false;
+        c.slotLimOn = true;
+        c.slotLimThr = -1f;
+        c.slotLimRatio = 16f;
+        c.slotLimAtk = 1.5f;
+        c.slotLimRel = 50f;
+        c.slotLimPost = 0f;
+        c.slotMbc = new ArrayList<>();
         String txt = readText(path);
         if (txt == null) return;
         float[] fr = new float[MAX_CUSTOM_POINTS];
@@ -596,9 +695,50 @@ public class DynEqService {
         boolean hasPeq = false;
         int n = 0;
         for (String raw : txt.split("\n")) {
-            if (n >= MAX_CUSTOM_POINTS) break;
             String line = raw.trim();
-            if (line.isEmpty() || line.startsWith("#")) continue;
+            if (line.isEmpty()) continue;
+            if (line.startsWith("#@")) {
+                String[] kv = line.substring(2).trim().split("\\s+");
+                if (kv.length >= 2) {
+                    String cmd = kv[0].toLowerCase(Locale.US);
+                    try {
+                        if ("preamp".equals(cmd) || "loudness".equals(cmd)) {
+                            c.slotPreampDb = clamp(Float.parseFloat(kv[1]), -24f, 18f);
+                        } else if ("bal".equals(cmd) || "balance".equals(cmd)) {
+                            c.slotBalDb = clamp(Float.parseFloat(kv[1]), -12f, 12f);
+                        } else if ("limiter".equals(cmd)) {
+                            c.slotLimSet = true;
+                            if ("off".equalsIgnoreCase(kv[1]) || "0".equals(kv[1]) || "false".equalsIgnoreCase(kv[1])) {
+                                c.slotLimOn = false;
+                            } else {
+                                c.slotLimOn = true;
+                                int idx = ("on".equalsIgnoreCase(kv[1]) || "1".equals(kv[1]) || "true".equalsIgnoreCase(kv[1])) ? 2 : 1;
+                                if (kv.length > idx) c.slotLimThr = clamp(Float.parseFloat(kv[idx]), -24f, 0f);
+                                if (kv.length > idx + 1) c.slotLimRatio = clamp(Float.parseFloat(kv[idx + 1]), 1f, 30f);
+                                if (kv.length > idx + 2) c.slotLimAtk = clamp(Float.parseFloat(kv[idx + 2]), 0.1f, 200f);
+                                if (kv.length > idx + 3) c.slotLimRel = clamp(Float.parseFloat(kv[idx + 3]), 5f, 1000f);
+                                if (kv.length > idx + 4) c.slotLimPost = clamp(Float.parseFloat(kv[idx + 4]), -12f, 12f);
+                            }
+                        } else if ("mbc".equals(cmd) && c.slotMbc.size() < 14) {
+                            String[] mp = kv[1].split(":");
+                            if (mp.length >= 3) {
+                                float fq = clamp(Float.parseFloat(mp[0]), 40f, 24000f);
+                                float th = clamp(Float.parseFloat(mp[1]), -60f, 0f);
+                                float ra = clamp(Float.parseFloat(mp[2]), 1f, 30f);
+                                float at = mp.length > 3 ? clamp(Float.parseFloat(mp[3]), 0.5f, 200f) : 5f;
+                                float rl = mp.length > 4 ? clamp(Float.parseFloat(mp[4]), 10f, 1000f) : 70f;
+                                float kn = mp.length > 5 ? clamp(Float.parseFloat(mp[5]), 0f, 24f) : 8f;
+                                float pg = mp.length > 6 ? clamp(Float.parseFloat(mp[6]), -12f, 12f) : 0f;
+                                float og = mp.length > 7 ? clamp(Float.parseFloat(mp[7]), -12f, 12f) : 0f;
+                                c.slotMbc.add(new float[]{fq, th, ra, at, rl, kn, pg, og});
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                continue;
+            }
+            if (line.startsWith("#")) continue;
+            if (n >= MAX_CUSTOM_POINTS) continue;
             String[] parts = line.split(":");
             if (parts.length < 2) continue;
             try {
@@ -842,6 +982,7 @@ public class DynEqService {
         float limRatio;
         float limAttackMs;
         float limReleaseMs;
+        float limPostGainDb;
         boolean swapped;       // true = 180/270度 HAL 镜像声道
         boolean isLandscape;   // true = 90/270度 横屏
         boolean externalRoute; // true = 耳机/外接音频纯净直通（跳过扬声器物理校准）
@@ -1077,7 +1218,7 @@ public class DynEqService {
         }
 
         float effHpf = baseHpf;
-        float effInGain = driveIn;
+        float effInGain = driveIn + (isCustomPreset(cfg.preset) ? cfg.slotPreampDb : 0f);
         float effLimThr = externalRoute ? -1.0f : -3.0f;
         float lowFactor = 0f;
         float hiFactor = 0f;
@@ -1100,31 +1241,48 @@ public class DynEqService {
         }
         // 横/竖屏独立声道平衡（对称 ±0.5*bal，保持总响度与动态余量稳定）
         // 横屏下 ch0 始终为观感左侧（HAL 已处理 270° 镜像）；竖屏下正值偏向物理上扬 1012
-        float balDeltaCh0 = out.isLandscape
-                ? (0.5f * cfg.balLand)
-                : ((out.swapped ? -0.5f : 0.5f) * cfg.balPort);
+        float balDeltaCh0 = externalRoute
+                ? (isCustomPreset(cfg.preset) ? 0.5f * cfg.slotBalDb : 0f)
+                : (out.isLandscape
+                    ? (0.5f * cfg.balLand)
+                    : ((out.swapped ? -0.5f : 0.5f) * cfg.balPort));
         out.inputGainDb = effInGain;
-        out.inputGainDbCh0 = clamp(effInGain + balDeltaCh0, -20f, 14f);
-        out.inputGainDbCh1 = clamp(effInGain - balDeltaCh0, -20f, 14f);
+        out.inputGainDbCh0 = clamp(effInGain + balDeltaCh0, -20f, 18f);
+        out.inputGainDbCh1 = clamp(effInGain - balDeltaCh0, -20f, 18f);
         out.effectiveHpfHz = effHpf;
         out.lowFactor = lowFactor;
         out.hiFactor = hiFactor;
 
         // ---- 2. Limiter 参数 ----
-        if (cfg.limiterOverride) {
+        // 耳机/外接纯净模式默认彻底关闭限幅器与 1.5ms 前瞻延迟（除非槽位通过 #@limiter 显式启用）
+        out.limRatio = 16.0f;
+        out.limAttackMs = 1.5f;
+        out.limReleaseMs = 50.0f;
+        out.limPostGainDb = 0f;
+        if (isCustomPreset(cfg.preset) && cfg.slotLimSet) {
+            out.limEnabled = cfg.slotLimOn;
+            out.limThresholdDb = cfg.slotLimThr;
+            out.limRatio = cfg.slotLimRatio;
+            out.limAttackMs = cfg.slotLimAtk;
+            out.limReleaseMs = cfg.slotLimRel;
+            out.limPostGainDb = cfg.slotLimPost;
+        } else if (externalRoute) {
+            out.limEnabled = false;
+            out.limThresholdDb = 0f;
+        } else if (cfg.limiterOverride) {
             out.limEnabled = cfg.limiterEnabled;
             out.limThresholdDb = cfg.limiterThreshold;
         } else {
             out.limEnabled = true;
             out.limThresholdDb = effLimThr;
         }
-        out.limRatio = 16.0f;
-        out.limAttackMs = 1.5f;
-        out.limReleaseMs = 50.0f;
 
         // ---- 3. MBC 多段软拐点压缩（分频点对齐 xaga 1012H+1216：260 / 880 / 2950 / 6400 Hz） ----
         out.mbcBands = new ArrayList<>();
-        if (cfg.mbcEnabled) {
+        if (isCustomPreset(cfg.preset) && !cfg.slotMbc.isEmpty()) {
+            out.mbcBands.addAll(cfg.slotMbc);
+            out.mbcEnabled = true;
+        } else if (cfg.mbcEnabled) {
             if (!cfg.customMbc.isEmpty()) {
                 out.mbcBands.addAll(cfg.customMbc);
             } else if ("night".equals(cfg.mbcMode)) {
@@ -1162,7 +1320,9 @@ public class DynEqService {
         }
 
         // ---- 4. PreEq & PostEq ----
-        boolean rawCustom = isCustomPreset(cfg.preset) && !cfg.customIsPeq && !cfg.smoothCustom && cfg.customFreq.length > 0;
+        // 高密度原版图示 EQ（如 FlowMix / AutoEQ 127 段 freq:gain）或关闭平滑时直接 1:1 原样送入 DynamicsProcessing
+        boolean rawCustom = isCustomPreset(cfg.preset) && !cfg.customIsPeq && cfg.customFreq.length > 0
+                && (!cfg.smoothCustom || cfg.customFreq.length >= 32);
         if (rawCustom) {
             // 原版硬台阶直通模式（便于与 v1.2 A/B 盲听对比）
             out.rawStaircase = true;
@@ -1381,7 +1541,7 @@ public class DynEqService {
                 ch.getLimiter().setReleaseTime(d.limReleaseMs);
                 ch.getLimiter().setRatio(d.limRatio);
                 ch.getLimiter().setThreshold(d.limThresholdDb);
-                ch.getLimiter().setPostGain(0f);
+                ch.getLimiter().setPostGain(d.limPostGainDb);
             }
             bb.setChannelTo(c, ch);
         }
@@ -1426,10 +1586,11 @@ public class DynEqService {
                 }
             }
             if (d.limEnabled && (prev == null || Math.abs(prev.limThresholdDb - d.limThresholdDb) > 0.02f
-                    || Math.abs(prev.limRatio - d.limRatio) > 0.05f)) {
+                    || Math.abs(prev.limRatio - d.limRatio) > 0.05f
+                    || Math.abs(prev.limPostGainDb - d.limPostGainDb) > 0.02f)) {
                 dp.setLimiterByChannelIndex(c, new DynamicsProcessing.Limiter(
                         true, true, 0, d.limAttackMs, d.limReleaseMs,
-                        d.limRatio, d.limThresholdDb, 0f));
+                        d.limRatio, d.limThresholdDb, d.limPostGainDb));
             }
         }
     }
@@ -1516,8 +1677,8 @@ public class DynEqService {
             bb.putFloat(d.limReleaseMs);
             bb.putFloat(d.limRatio);
             // 1012H 上扬冲程天花板更严，1216 下扬余量更大
-            float ceilL = d.externalRoute ? -0.3f : ((d.modeCh0 == 1) ? (-1.5f - 1.5f * d.hiFactor) : (-0.4f - 0.8f * d.hiFactor));
-            float ceilR = d.externalRoute ? -0.3f : ((d.modeCh1 == 1) ? (-1.5f - 1.5f * d.hiFactor) : (-0.4f - 0.8f * d.hiFactor));
+            float ceilL = d.externalRoute ? (d.limEnabled ? -0.3f : 0.0f) : ((d.modeCh0 == 1) ? (-1.5f - 1.5f * d.hiFactor) : (-0.4f - 0.8f * d.hiFactor));
+            float ceilR = d.externalRoute ? (d.limEnabled ? -0.3f : 0.0f) : ((d.modeCh1 == 1) ? (-1.5f - 1.5f * d.hiFactor) : (-0.4f - 0.8f * d.hiFactor));
             bb.putFloat(ceilL);
             bb.putFloat(ceilR);
 
@@ -1681,8 +1842,23 @@ public class DynEqService {
         Method mSetStreamVolume;
         Method mGetMode;
         Method mGetActivePlaybackConfigs;
+        Method mGetDevices;
+        Method mSetParameters;
+        Method mGetParameters;
         Method mDevGetType;
+        Method mDevInfoGetType;
+        Method mDevInfoGetProductName;
         Method mApcGetClientUid;
+
+        // 有线 3.5mm + USB-C 小尾巴 MTK Hi-Fi 防重采样状态与实时采样率遥测
+        boolean wiredHiFiOn = false;
+        int wiredSampleRate = 0;
+        int wiredBits = 0;
+        String wiredFormat = "";
+        long lastWiredProbeMs = 0L;
+        String cachedDevName = "";
+        int cachedDevRoute = -999;
+        long lastDevNameMs = 0L;
         Method mApcGetPlayerState;
         Method mApcGetAudioAttributes;
         Method mAaGetUsage;
@@ -1721,6 +1897,15 @@ public class DynEqService {
                     } catch (Throwable ignored) {}
                     try {
                         mGetActivePlaybackConfigs = audioManager.getClass().getMethod("getActivePlaybackConfigurations");
+                    } catch (Throwable ignored) {}
+                    try {
+                        mGetDevices = audioManager.getClass().getMethod("getDevices", int.class);
+                    } catch (Throwable ignored) {}
+                    try {
+                        mSetParameters = audioManager.getClass().getMethod("setParameters", String.class);
+                    } catch (Throwable ignored) {}
+                    try {
+                        mGetParameters = audioManager.getClass().getMethod("getParameters", String.class);
                     } catch (Throwable ignored) {}
 
                     Object b = Class.forName("android.media.AudioAttributes$Builder").getConstructor().newInstance();
@@ -1840,6 +2025,289 @@ public class DynEqService {
             } catch (Throwable t) {
                 return -1;
             }
+        }
+
+        private static boolean isGenericPhoneLabel(String s) {
+            if (s == null) return true;
+            String t = s.trim();
+            if (t.isEmpty()) return true;
+            String tl = t.toLowerCase(Locale.US);
+            if ("xaga".equals(tl) || "xagapro".equals(tl) || "xagain".equals(tl)
+                    || "usb-audio".equals(tl) || "usb audio".equals(tl)
+                    || "mt6895-mt6368".equals(tl)) return true;
+            String model = android.os.Build.MODEL;
+            if (model != null && !model.isEmpty() && t.equalsIgnoreCase(model.trim())) return true;
+            String dev = android.os.Build.DEVICE;
+            if (dev != null && !dev.isEmpty() && t.equalsIgnoreCase(dev.trim())) return true;
+            String prod = android.os.Build.PRODUCT;
+            if (prod != null && !prod.isEmpty() && t.equalsIgnoreCase(prod.trim())) return true;
+            return false;
+        }
+
+        private String queryAudioDeviceProductName(int routeType) {
+            if (!inited) init();
+            if (audioManager == null || mGetDevices == null) return "";
+            try {
+                Object arrObj = mGetDevices.invoke(audioManager, 2); // GET_DEVICES_OUTPUTS = 2
+                if (!(arrObj instanceof Object[])) return "";
+                Object[] arr = (Object[]) arrObj;
+                for (Object di : arr) {
+                    if (di == null) continue;
+                    if (mDevInfoGetType == null) {
+                        mDevInfoGetType = di.getClass().getMethod("getType");
+                    }
+                    if (mDevInfoGetProductName == null) {
+                        mDevInfoGetProductName = di.getClass().getMethod("getProductName");
+                    }
+                    int t = ((Integer) mDevInfoGetType.invoke(di)).intValue();
+                    boolean match = (t == routeType)
+                            || ((routeType == 11 || routeType == 22) && (t == 11 || t == 22));
+                    if (!match) continue;
+                    Object pn = mDevInfoGetProductName.invoke(di);
+                    if (pn != null) {
+                        String s = pn.toString().trim();
+                        if (!isGenericPhoneLabel(s)) return s;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            return "";
+        }
+
+        private static String readUsbAlsaName() {
+            // 优先读取 /proc/asound/card*/stream0 首行（USB 小尾巴真实厂商/型号名，零 fork）
+            for (int c = 1; c <= 6; c++) {
+                File f = new File("/proc/asound/card" + c + "/stream0");
+                if (!f.exists()) continue;
+                String txt = readText(f.getAbsolutePath());
+                if (txt == null) continue;
+                String[] lines = txt.split("\n");
+                if (lines.length > 0) {
+                    String first = lines[0].trim();
+                    int atIdx = first.indexOf(" at usb-");
+                    if (atIdx > 0) first = first.substring(0, atIdx).trim();
+                    if (!first.isEmpty() && !isGenericPhoneLabel(first)) {
+                        return first;
+                    }
+                }
+            }
+            // 回退读取 /proc/asound/cards 中非主卡名称
+            String cards = readText("/proc/asound/cards");
+            if (cards != null) {
+                for (String line : cards.split("\n")) {
+                    String tr = line.trim();
+                    if (tr.isEmpty() || tr.startsWith("0 ")) continue;
+                    int dash = tr.indexOf(" - ");
+                    if (dash > 0) {
+                        String nm = tr.substring(dash + 3).trim();
+                        if (!nm.isEmpty() && !isGenericPhoneLabel(nm)) return nm;
+                    }
+                }
+            }
+            return "";
+        }
+
+        /** 解析当前活跃输出设备的真实名称（蓝牙耳机 / USB 小尾巴 / 3.5mm 自定义或默认 / 扬声器） */
+        String resolveDeviceName(int routeType, BtCodecProbe btCodec, String customWiredName, boolean isXaga) {
+            long now = System.currentTimeMillis();
+            boolean isBt = (routeType == 8 || routeType == 26 || routeType == 27 || routeType == 7);
+            if (isBt && btCodec != null && btCodec.deviceName != null && !btCodec.deviceName.trim().isEmpty()) {
+                cachedDevRoute = routeType;
+                cachedDevName = btCodec.deviceName.trim();
+                lastDevNameMs = now;
+                return cachedDevName;
+            }
+            if ((routeType == 3 || routeType == 4) && customWiredName != null && !customWiredName.trim().isEmpty()) {
+                cachedDevRoute = routeType;
+                cachedDevName = customWiredName.trim();
+                lastDevNameMs = now;
+                return cachedDevName;
+            }
+            if (routeType == cachedDevRoute && !cachedDevName.isEmpty() && (now - lastDevNameMs < 2500L)) {
+                return cachedDevName;
+            }
+            String resolved = "";
+            if (routeType == TYPE_BUILTIN_SPEAKER || routeType == TYPE_BUILTIN_SPEAKER_SAFE || routeType == -1) {
+                resolved = isXaga ? "双扬声器 (1012H + 1216)" : "内置扬声器";
+            } else if (isBt) {
+                resolved = queryAudioDeviceProductName(routeType);
+                if (resolved.isEmpty()) resolved = "蓝牙音频设备";
+            } else if (routeType == 11 || routeType == 22 || routeType == 12) {
+                resolved = readUsbAlsaName();
+                if (resolved.isEmpty()) resolved = queryAudioDeviceProductName(routeType);
+                if (resolved.isEmpty()) resolved = "USB DAC 小尾巴";
+            } else if (routeType == 3) {
+                resolved = queryAudioDeviceProductName(routeType);
+                if (resolved.isEmpty()) resolved = isXaga ? "3.5mm 带麦耳机 (MT6368)" : "3.5mm 带麦耳机";
+            } else if (routeType == 4) {
+                resolved = queryAudioDeviceProductName(routeType);
+                if (resolved.isEmpty()) resolved = isXaga ? "3.5mm 有线耳机 (MT6368)" : "3.5mm 有线耳机";
+            } else if (routeType == 1) {
+                resolved = "听筒";
+            } else {
+                resolved = queryAudioDeviceProductName(routeType);
+                if (resolved.isEmpty()) resolved = routeName(routeType);
+            }
+            cachedDevRoute = routeType;
+            cachedDevName = resolved;
+            lastDevNameMs = now;
+            return resolved;
+        }
+
+        private static int safeInt(String s, int def) {
+            if (s == null) return def;
+            try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return def; }
+        }
+
+        int mtkHiFiSupport = -1; // -1=未探测, 0=不支持, 1=支持
+
+        private boolean checkMtkHiFiSupport() {
+            if (mtkHiFiSupport >= 0) return mtkHiFiSupport == 1;
+            boolean ok = false;
+            try {
+                Class<?> sp = Class.forName("android.os.SystemProperties");
+                Method mGet = sp.getMethod("get", String.class, String.class);
+                String prop = String.valueOf(mGet.invoke(null, "ro.vendor.mtk_hifiaudio_support", "")).trim();
+                if ("1".equals(prop) || "true".equalsIgnoreCase(prop) || "yes".equalsIgnoreCase(prop)) {
+                    ok = true;
+                }
+            } catch (Throwable ignored) {}
+            if (!ok && audioManager != null && mGetParameters != null) {
+                try {
+                    Object res = mGetParameters.invoke(audioManager, "hifi_state");
+                    if (res != null && res.toString().contains("hifi_state=")) {
+                        ok = true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            mtkHiFiSupport = ok ? 1 : 0;
+            if (!ok) {
+                log("WIRED_HIFI 当前 ROM/HAL 未暴露 MTK hifi_state，跳过 setParameters，仅保留实时采样率探测");
+            }
+            return ok;
+        }
+
+        /** 同步有线 3.5mm / USB 小尾巴 MTK Hi-Fi 防重采样状态（hifi_state），并探测实时硬件采样率 */
+        boolean syncWiredHiFi(int routeType, boolean inCallOrVoip, boolean force) {
+            if (!inited) init();
+            boolean isWiredOrUsb = (routeType == 3 || routeType == 4 || routeType == 11 || routeType == 22);
+            boolean wantHiFi = isWiredOrUsb && !inCallOrVoip;
+            boolean changed = false;
+
+            if (audioManager != null && mSetParameters != null && checkMtkHiFiSupport()
+                    && (force || wantHiFi != wiredHiFiOn)) {
+                try {
+                    mSetParameters.invoke(audioManager, wantHiFi ? "hifi_state=1" : "hifi_state=0");
+                    wiredHiFiOn = wantHiFi;
+                    changed = true;
+                    log("WIRED_HIFI " + (wantHiFi ? "开启防重采样 (hifi_state=1)" : "恢复默认 (hifi_state=0)")
+                            + " route=" + routeName(routeType));
+                } catch (Throwable t) {
+                    log("WIRED_HIFI setParameters 异常: " + t.getClass().getSimpleName());
+                }
+            } else if (!wantHiFi && wiredHiFiOn) {
+                wiredHiFiOn = false;
+                changed = true;
+            }
+
+            long now = System.currentTimeMillis();
+            if (!isWiredOrUsb) {
+                if (wiredSampleRate != 0 || wiredBits != 0 || !wiredFormat.isEmpty()) {
+                    wiredSampleRate = 0;
+                    wiredBits = 0;
+                    wiredFormat = "";
+                    changed = true;
+                }
+                return changed;
+            }
+
+            if (!force && (now - lastWiredProbeMs < 1800L)) return changed;
+            lastWiredProbeMs = now;
+
+            int newSr = 0;
+            int newBits = 0;
+            String newFmt = "";
+
+            // 1) USB DAC 优先读取 /proc/asound/card*/stream0 实时运行采样率与位深
+            if (routeType == 11 || routeType == 22) {
+                for (int c = 1; c <= 6 && newSr == 0; c++) {
+                    String txt = readText("/proc/asound/card" + c + "/stream0");
+                    if (txt == null) continue;
+                    boolean running = false;
+                    for (String raw : txt.split("\n")) {
+                        String l = raw.trim();
+                        if (l.startsWith("Status: Running")) { running = true; continue; }
+                        if (l.startsWith("Status: Stop")) { running = false; continue; }
+                        if (running && l.startsWith("Momentary freq =")) {
+                            String[] toks = l.substring("Momentary freq =".length()).trim().split("\\s+");
+                            if (toks.length > 0) {
+                                int v = safeInt(toks[0].replaceAll("[^0-9]", ""), 0);
+                                if (v >= 8000 && v <= 768000) newSr = v;
+                            }
+                        } else if (running && l.startsWith("Format:")) {
+                            String fv = l.substring("Format:".length()).trim();
+                            newFmt = fv;
+                            if (fv.contains("32")) newBits = 32;
+                            else if (fv.contains("24")) newBits = 24;
+                            else if (fv.contains("16")) newBits = 16;
+                        }
+                    }
+                    if (newSr == 0) {
+                        String hw = readText("/proc/asound/card" + c + "/pcm0p/sub0/hw_params");
+                        if (hw != null && !hw.trim().equals("closed")) {
+                            for (String raw : hw.split("\n")) {
+                                String l = raw.trim();
+                                if (l.startsWith("rate:")) {
+                                    String[] toks = l.substring(5).trim().split("\\s+");
+                                    if (toks.length > 0) newSr = safeInt(toks[0], 0);
+                                } else if (l.startsWith("format:")) {
+                                    newFmt = l.substring(7).trim();
+                                    if (newFmt.contains("32")) newBits = 32;
+                                    else if (newFmt.contains("24")) newBits = 24;
+                                    else if (newFmt.contains("16")) newBits = 16;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2) 3.5mm 有线耳机读取 MT6895/MT6368 活跃播放 PCM hw_params（跳过 closed）
+            if (newSr == 0) {
+                int[] pcms = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+                for (int p : pcms) {
+                    String hw = readText("/proc/asound/card0/pcm" + p + "p/sub0/hw_params");
+                    if (hw == null || hw.trim().equals("closed")) continue;
+                    int sr = 0;
+                    int bits = 0;
+                    String fmt = "";
+                    for (String raw : hw.split("\n")) {
+                        String l = raw.trim();
+                        if (l.startsWith("rate:")) {
+                            String[] toks = l.substring(5).trim().split("\\s+");
+                            if (toks.length > 0) sr = safeInt(toks[0], 0);
+                        } else if (l.startsWith("format:")) {
+                            fmt = l.substring(7).trim();
+                            if (fmt.contains("32")) bits = 32;
+                            else if (fmt.contains("24")) bits = 24;
+                            else if (fmt.contains("16")) bits = 16;
+                        }
+                    }
+                    if (sr >= 8000) {
+                        newSr = sr;
+                        newBits = bits;
+                        newFmt = fmt;
+                        break;
+                    }
+                }
+            }
+
+            if (newSr != wiredSampleRate || newBits != wiredBits || !newFmt.equals(wiredFormat)) {
+                wiredSampleRate = newSr;
+                wiredBits = newBits;
+                wiredFormat = newFmt;
+                changed = true;
+            }
+            return changed;
         }
 
         int musicVolume() {
@@ -2171,6 +2639,7 @@ public class DynEqService {
         String sdk = "";
         String sha256 = "";
         boolean daxEnhanced = false;
+        boolean policyHiRes = false;
         String device = "";
         boolean isXaga = true;
         long lastMtime = -1L;
@@ -2204,6 +2673,7 @@ public class DynEqService {
             if (!f.exists()) {
                 status = "unknown";
                 daxEnhanced = false;
+                policyHiRes = false;
                 probeDeviceFallback();
                 return;
             }
@@ -2227,6 +2697,7 @@ public class DynEqService {
                     case "baseline_sha256":
                     case "sha256": sha256 = v; break;
                     case "dax_enhanced": daxEnhanced = "1".equals(v) || "true".equalsIgnoreCase(v); break;
+                    case "policy_hires": policyHiRes = "1".equals(v) || "true".equalsIgnoreCase(v); break;
                     case "device_codename": device = v; break;
                     case "is_xaga": isXaga = "1".equals(v) || "true".equalsIgnoreCase(v); hasIsXaga = true; break;
                 }
@@ -2306,6 +2777,7 @@ public class DynEqService {
 
     static final class DolbyController {
         Object dax = null;
+        boolean rawAudioEffectMode = false; // 第三方极简杜比移植包（无 DolbyAudioEffect Java 类）时走原生 AudioEffect 直连
         boolean available = false;
         boolean dsOn = false;
         int profile = 0;
@@ -2423,17 +2895,17 @@ public class DynEqService {
                 }
                 if (dax == null) return false;
                 try {
-                    mSetDsOn.invoke(dax, s.on);
-                    if (s.on) {
-                        mSetProfile.invoke(dax, s.profile);
-                        mSetIeq.invoke(dax, clampInt(s.ieq, 0, 3));
-                        mSetDeEn.invoke(dax, s.deOn);
-                        if (s.deOn) mSetDeAmt.invoke(dax, clampInt(s.deAmt, 0, 10));
-                        mSetVlEn.invoke(dax, s.vlOn);
-                        if (s.vlOn) mSetVlAmt.invoke(dax, clampInt(s.vlAmt, 0, 10));
-                        mSetSvEn.invoke(dax, s.svOn);
+                    if (mSetDsOn != null) mSetDsOn.invoke(dax, s.on);
+                    if (s.on && !rawAudioEffectMode) {
+                        if (mSetProfile != null) mSetProfile.invoke(dax, s.profile);
+                        if (mSetIeq != null) mSetIeq.invoke(dax, clampInt(s.ieq, 0, 3));
+                        if (mSetDeEn != null) mSetDeEn.invoke(dax, s.deOn);
+                        if (s.deOn && mSetDeAmt != null) mSetDeAmt.invoke(dax, clampInt(s.deAmt, 0, 10));
+                        if (mSetVlEn != null) mSetVlEn.invoke(dax, s.vlOn);
+                        if (s.vlOn && mSetVlAmt != null) mSetVlAmt.invoke(dax, clampInt(s.vlAmt, 0, 10));
+                        if (mSetSvEn != null) mSetSvEn.invoke(dax, s.svOn);
                         if (mSetHvEn != null) mSetHvEn.invoke(dax, s.hvOn);
-                        mSetBeEn.invoke(dax, s.beOn);
+                        if (mSetBeEn != null) mSetBeEn.invoke(dax, s.beOn);
                         if (mSetRrEn != null) {
                             mSetRrEn.invoke(dax, s.rrOn);
                             if (s.rrOn && mSetRrAmt != null) mSetRrAmt.invoke(dax, clampInt(s.rrAmt, 0, 10));
@@ -2454,11 +2926,15 @@ public class DynEqService {
             return false;
         }
 
+        String lastRouteName = "";
+        long dolbyGuardDeadlineMs = 0L;
+
         boolean syncRouteScene(boolean isSpeaker, String rName, boolean sceneAuto) {
             String target = isSpeaker ? "speaker" : "headphone";
             if (!sceneInitialized) {
                 loadScenes();
                 activeScene = target;
+                lastRouteName = rName;
                 sceneInitialized = true;
                 if (available) {
                     poll(true);
@@ -2472,7 +2948,29 @@ public class DynEqService {
                 }
                 return false;
             }
-            if (target.equals(activeScene)) return false;
+            boolean routeSubChanged = !rName.equals(lastRouteName);
+            lastRouteName = rName;
+            if (target.equals(activeScene)) {
+                // 同一耳机大类内切换具体形态（蓝牙 <-> 3.5mm <-> USB 小尾巴），或 HyperOS 插拔后延迟重置杜比时自动守护一次
+                if (sceneAuto && available && "headphone".equals(target)) {
+                    long now = System.currentTimeMillis();
+                    if (routeSubChanged) {
+                        dolbyGuardDeadlineMs = now + 1400L;
+                    }
+                    if (dolbyGuardDeadlineMs > 0L && now >= dolbyGuardDeadlineMs) {
+                        dolbyGuardDeadlineMs = 0L;
+                        poll(true);
+                        DolbyScene want = (headphoneScene != null) ? headphoneScene : DolbyScene.defaultHeadphone();
+                        if (want.on && (!dsOn || (want.hvOn && !hvEnabled) || profile != want.profile)) {
+                            boolean ok = applyScene(want);
+                            log("DOLBY_GUARD 有线/USB/蓝牙守护恢复 -> " + rName + " on=" + want.on
+                                    + " prof=" + want.profile + " hv=" + want.hvOn + " ok=" + ok);
+                            return ok;
+                        }
+                    }
+                }
+                return false;
+            }
             if (!sceneAuto || !available) {
                 activeScene = target;
                 return false;
@@ -2487,6 +2985,11 @@ public class DynEqService {
                 headphoneScene = next;
                 saveScenes();
             }
+            if ("headphone".equals(target)) {
+                dolbyGuardDeadlineMs = System.currentTimeMillis() + 1400L;
+            } else {
+                dolbyGuardDeadlineMs = 0L;
+            }
             if (next != null) {
                 boolean ok = applyScene(next);
                 log("DOLBY_SCENE 自动切换 -> " + target + " (" + rName + ") on=" + next.on
@@ -2495,6 +2998,97 @@ public class DynEqService {
                 return ok;
             }
             return false;
+        }
+
+        private static Class<?> cachedDolbyClass = null;
+        private static boolean dolbyClassScanned = false;
+
+        /** 动态发现跨 ROM 杜比 Java 接口类（先查默认 BOOTCLASSPATH，再扫描第三方 ROM / 移植模块框架与 APK） */
+        private static Class<?> findDolbyAudioEffectClass() {
+            if (cachedDolbyClass != null) return cachedDolbyClass;
+            try {
+                cachedDolbyClass = Class.forName("com.dolby.dax.DolbyAudioEffect");
+                return cachedDolbyClass;
+            } catch (Throwable ignored) {}
+            if (dolbyClassScanned) return null;
+            dolbyClassScanned = true;
+
+            List<String> candidates = new ArrayList<>();
+            String[] fwDirs = {
+                "/vendor/framework", "/system_ext/framework", "/product/framework",
+                "/system/framework", "/odm/framework"
+            };
+            for (String d : fwDirs) {
+                File dir = new File(d);
+                File[] files = dir.listFiles();
+                if (files == null) continue;
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    String n = f.getName().toLowerCase(Locale.US);
+                    if ((n.contains("dolby") || n.contains("dax")) && (n.endsWith(".jar") || n.endsWith(".apk"))) {
+                        candidates.add(f.getAbsolutePath());
+                    }
+                }
+            }
+            String[] appDirs = {
+                "/system/priv-app", "/system_ext/priv-app", "/product/priv-app", "/vendor/priv-app",
+                "/system/app", "/system_ext/app", "/product/app", "/vendor/app"
+            };
+            for (String d : appDirs) {
+                File dir = new File(d);
+                File[] sub = dir.listFiles();
+                if (sub == null) continue;
+                for (File s : sub) {
+                    if (!s.isDirectory()) continue;
+                    String n = s.getName().toLowerCase(Locale.US);
+                    if (!n.contains("dolby") && !n.contains("dax")) continue;
+                    File[] apks = s.listFiles();
+                    if (apks == null) continue;
+                    for (File a : apks) {
+                        if (a.isFile() && a.getName().toLowerCase(Locale.US).endsWith(".apk")) {
+                            candidates.add(a.getAbsolutePath());
+                        }
+                    }
+                }
+            }
+            ClassLoader parent = DolbyController.class.getClassLoader();
+            for (String path : candidates) {
+                try {
+                    dalvik.system.PathClassLoader cl = new dalvik.system.PathClassLoader(path, parent);
+                    Class<?> cls = cl.loadClass("com.dolby.dax.DolbyAudioEffect");
+                    cachedDolbyClass = cls;
+                    log("DolbyAudioEffect 跨 ROM 动态加载成功: " + path);
+                    return cls;
+                } catch (Throwable ignored) {}
+            }
+            return null;
+        }
+
+        /** 底层兜底：通过 AudioEffect.queryEffects() 动态发现系统内任意 Dolby/DAP 音效节点（不写死厂商/ROM） */
+        private AudioEffect.Descriptor findNativeDolbyDescriptor() {
+            try {
+                AudioEffect.Descriptor[] list = AudioEffect.queryEffects();
+                if (list == null) return null;
+                AudioEffect.Descriptor fallback = null;
+                for (AudioEffect.Descriptor d : list) {
+                    if (d == null) continue;
+                    String type = d.type != null ? d.type.toString().toLowerCase(Locale.US) : "";
+                    String uuid = d.uuid != null ? d.uuid.toString().toLowerCase(Locale.US) : "";
+                    String name = d.name != null ? d.name.toLowerCase(Locale.US) : "";
+                    String impl = d.implementor != null ? d.implementor.toLowerCase(Locale.US) : "";
+                    if ("9d4921da-8225-4f29-aefa-39537a04bcaa".equals(uuid)
+                            || "46d279d9-9be7-453d-9d7c-ef937f675587".equals(type)) {
+                        return d;
+                    }
+                    if (fallback == null && (impl.contains("dolby") || name.contains("dolby")
+                            || name.equals("dap") || name.contains("dax"))) {
+                        fallback = d;
+                    }
+                }
+                return fallback;
+            } catch (Throwable ignored) {
+                return null;
+            }
         }
 
         void ensureInit() {
@@ -2506,49 +3100,75 @@ public class DynEqService {
             long now = System.currentTimeMillis();
             if (now - lastInitTryMs < 5000L) return;
             lastInitTryMs = now;
-            try {
-                Class<?> cls = Class.forName("com.dolby.dax.DolbyAudioEffect");
-                Constructor<?> ctor = cls.getConstructor(int.class, int.class);
-                dax = ctor.newInstance(priority, 0);
-                mGetDsOn = cls.getMethod("getDsOn");
-                mSetDsOn = cls.getMethod("setDsOn", boolean.class);
-                mGetProfile = cls.getMethod("getProfile");
-                mSetProfile = cls.getMethod("setProfile", int.class);
-                mGetProfileName = cls.getMethod("getProfileName", int.class);
-                mGetIeq = cls.getMethod("getIeqPreset");
-                mSetIeq = cls.getMethod("setIeqPreset", int.class);
-                mGetDeEn = cls.getMethod("getDialogEnhancerEnabled");
-                mSetDeEn = cls.getMethod("setDialogEnhancerEnabled", boolean.class);
-                mGetDeAmt = cls.getMethod("getDialogEnhancerAmount");
-                mSetDeAmt = cls.getMethod("setDialogEnhancerAmount", int.class);
-                mGetVlEn = cls.getMethod("getVolumeLevelerEnabled");
-                mSetVlEn = cls.getMethod("setVolumeLevelerEnabled", boolean.class);
-                mGetVlAmt = cls.getMethod("getVolumeLevelerAmount");
-                mSetVlAmt = cls.getMethod("setVolumeLevelerAmount", int.class);
-                mGetSvEn = cls.getMethod("getSpeakerVirtualizerEnabled");
-                mSetSvEn = cls.getMethod("setSpeakerVirtualizerEnabled", boolean.class);
+            rawAudioEffectMode = false;
+            mGetDsOn = mSetDsOn = mGetProfile = mSetProfile = mGetProfileName = null;
+            mGetIeq = mSetIeq = mGetDeEn = mSetDeEn = mGetDeAmt = mSetDeAmt = null;
+            mGetVlEn = mSetVlEn = mGetVlAmt = mSetVlAmt = null;
+            mGetSvEn = mSetSvEn = mGetHvEn = mSetHvEn = mGetBeEn = mSetBeEn = null;
+            mGetRrEn = mSetRrEn = mGetRrAmt = mSetRrAmt = null;
+            mGetDsVer = mResetProf = mRelease = mHasControl = null;
+
+            Class<?> cls = findDolbyAudioEffectClass();
+            if (cls != null) {
                 try {
-                    mGetHvEn = cls.getMethod("getHeadphoneVirtualizerEnabled");
-                    mSetHvEn = cls.getMethod("setHeadphoneVirtualizerEnabled", boolean.class);
-                } catch (Throwable ignored) {}
-                mGetBeEn = cls.getMethod("getBassEnhancerEnabled");
-                mSetBeEn = cls.getMethod("setBassEnhancerEnabled", boolean.class);
+                    Constructor<?> ctor = cls.getConstructor(int.class, int.class);
+                    dax = ctor.newInstance(priority, 0);
+                    mGetDsOn = cls.getMethod("getDsOn");
+                    mSetDsOn = cls.getMethod("setDsOn", boolean.class);
+                    try { mGetProfile = cls.getMethod("getProfile"); mSetProfile = cls.getMethod("setProfile", int.class); } catch (Throwable ignored) {}
+                    try { mGetProfileName = cls.getMethod("getProfileName", int.class); } catch (Throwable ignored) {}
+                    try { mGetIeq = cls.getMethod("getIeqPreset"); mSetIeq = cls.getMethod("setIeqPreset", int.class); } catch (Throwable ignored) {}
+                    try { mGetDeEn = cls.getMethod("getDialogEnhancerEnabled"); mSetDeEn = cls.getMethod("setDialogEnhancerEnabled", boolean.class); } catch (Throwable ignored) {}
+                    try { mGetDeAmt = cls.getMethod("getDialogEnhancerAmount"); mSetDeAmt = cls.getMethod("setDialogEnhancerAmount", int.class); } catch (Throwable ignored) {}
+                    try { mGetVlEn = cls.getMethod("getVolumeLevelerEnabled"); mSetVlEn = cls.getMethod("setVolumeLevelerEnabled", boolean.class); } catch (Throwable ignored) {}
+                    try { mGetVlAmt = cls.getMethod("getVolumeLevelerAmount"); mSetVlAmt = cls.getMethod("setVolumeLevelerAmount", int.class); } catch (Throwable ignored) {}
+                    try { mGetSvEn = cls.getMethod("getSpeakerVirtualizerEnabled"); mSetSvEn = cls.getMethod("setSpeakerVirtualizerEnabled", boolean.class); } catch (Throwable ignored) {}
+                    try { mGetHvEn = cls.getMethod("getHeadphoneVirtualizerEnabled"); mSetHvEn = cls.getMethod("setHeadphoneVirtualizerEnabled", boolean.class); } catch (Throwable ignored) {}
+                    try { mGetBeEn = cls.getMethod("getBassEnhancerEnabled"); mSetBeEn = cls.getMethod("setBassEnhancerEnabled", boolean.class); } catch (Throwable ignored) {}
+                    try {
+                        mGetRrEn = cls.getMethod("getReverbReductionEnabled");
+                        mSetRrEn = cls.getMethod("setReverbReductionEnabled", boolean.class);
+                        mGetRrAmt = cls.getMethod("getReverbReductionAmount");
+                        mSetRrAmt = cls.getMethod("setReverbReductionAmount", int.class);
+                    } catch (Throwable ignored) {}
+                    try { mGetDsVer = cls.getMethod("getDsVersion"); } catch (Throwable ignored) {}
+                    try { mResetProf = cls.getMethod("resetProfileSpecificSettings", int.class); } catch (Throwable ignored) {}
+                    try { mRelease = cls.getMethod("release"); } catch (Throwable ignored) {}
+                    try { mHasControl = cls.getMethod("hasControl"); } catch (Throwable ignored) {}
+                    available = true;
+                    poll(true);
+                    log("DolbyAudioEffect 已连接 (ver=" + version + ", on=" + dsOn + ", profile=" + profile + "/" + profileName + ", hv=" + hvEnabled + ")");
+                    return;
+                } catch (Throwable t) {
+                    dax = null;
+                    available = false;
+                }
+            }
+
+            // 兜底：无 DolbyAudioEffect Java 类时（例如精简类原生第三方杜比移植模块），直接挂载底层 DAP AudioEffect
+            AudioEffect.Descriptor desc = findNativeDolbyDescriptor();
+            if (desc != null && desc.type != null && desc.uuid != null) {
                 try {
-                    mGetRrEn = cls.getMethod("getReverbReductionEnabled");
-                    mSetRrEn = cls.getMethod("setReverbReductionEnabled", boolean.class);
-                    mGetRrAmt = cls.getMethod("getReverbReductionAmount");
-                    mSetRrAmt = cls.getMethod("setReverbReductionAmount", int.class);
-                } catch (Throwable ignored) {}
-                try { mGetDsVer = cls.getMethod("getDsVersion"); } catch (Throwable ignored) {}
-                try { mResetProf = cls.getMethod("resetProfileSpecificSettings", int.class); } catch (Throwable ignored) {}
-                try { mRelease = cls.getMethod("release"); } catch (Throwable ignored) {}
-                try { mHasControl = cls.getMethod("hasControl"); } catch (Throwable ignored) {}
-                available = true;
-                poll(true);
-                log("DolbyAudioEffect 已连接 (ver=" + version + ", on=" + dsOn + ", profile=" + profile + "/" + profileName + ", hv=" + hvEnabled + ")");
-            } catch (Throwable t) {
-                dax = null;
-                available = false;
+                    Constructor<AudioEffect> aeCtor = AudioEffect.class.getDeclaredConstructor(
+                            java.util.UUID.class, java.util.UUID.class, int.class, int.class);
+                    aeCtor.setAccessible(true);
+                    AudioEffect ae = aeCtor.newInstance(desc.type, desc.uuid, priority, 0);
+                    dax = ae;
+                    rawAudioEffectMode = true;
+                    mGetDsOn = AudioEffect.class.getMethod("getEnabled");
+                    mSetDsOn = AudioEffect.class.getMethod("setEnabled", boolean.class);
+                    mHasControl = AudioEffect.class.getMethod("hasControl");
+                    mRelease = AudioEffect.class.getMethod("release");
+                    version = "DAP-Native (" + (desc.name != null ? desc.name : desc.uuid.toString()) + ")";
+                    profileName = "DAP Native";
+                    available = true;
+                    poll(true);
+                    log("Dolby 跨 ROM 底层直连成功: " + version + " uuid=" + desc.uuid + " on=" + dsOn);
+                } catch (Throwable t) {
+                    dax = null;
+                    rawAudioEffectMode = false;
+                    available = false;
+                }
             }
         }
 
@@ -2557,6 +3177,7 @@ public class DynEqService {
                 try { mRelease.invoke(dax); } catch (Throwable ignored) {}
             }
             dax = null;
+            rawAudioEffectMode = false;
             available = false;
         }
 
@@ -2570,25 +3191,29 @@ public class DynEqService {
                 boolean pOn = dsOn;
                 int pProf = profile;
                 boolean pHv = hvEnabled;
-                dsOn = ((Boolean) mGetDsOn.invoke(dax)).booleanValue();
-                profile = ((Integer) mGetProfile.invoke(dax)).intValue();
-                try {
-                    Object pn = mGetProfileName.invoke(dax, profile);
-                    profileName = (pn != null) ? String.valueOf(pn) : ("Profile " + profile);
-                } catch (Throwable ignored) {}
-                ieqPreset = ((Integer) mGetIeq.invoke(dax)).intValue();
-                deEnabled = ((Boolean) mGetDeEn.invoke(dax)).booleanValue();
-                deAmount = ((Integer) mGetDeAmt.invoke(dax)).intValue();
-                vlEnabled = ((Boolean) mGetVlEn.invoke(dax)).booleanValue();
-                vlAmount = ((Integer) mGetVlAmt.invoke(dax)).intValue();
-                svEnabled = ((Boolean) mGetSvEn.invoke(dax)).booleanValue();
-                if (mGetHvEn != null) hvEnabled = ((Boolean) mGetHvEn.invoke(dax)).booleanValue();
-                beEnabled = ((Boolean) mGetBeEn.invoke(dax)).booleanValue();
-                if (mGetRrEn != null) rrEnabled = ((Boolean) mGetRrEn.invoke(dax)).booleanValue();
-                if (mGetRrAmt != null) rrAmount = ((Integer) mGetRrAmt.invoke(dax)).intValue();
-                if (version.isEmpty() && mGetDsVer != null) {
-                    Object v = mGetDsVer.invoke(dax);
-                    if (v != null) version = String.valueOf(v);
+                if (mGetDsOn != null) dsOn = ((Boolean) mGetDsOn.invoke(dax)).booleanValue();
+                if (!rawAudioEffectMode) {
+                    if (mGetProfile != null) profile = ((Integer) mGetProfile.invoke(dax)).intValue();
+                    if (mGetProfileName != null) {
+                        try {
+                            Object pn = mGetProfileName.invoke(dax, profile);
+                            profileName = (pn != null) ? String.valueOf(pn) : ("Profile " + profile);
+                        } catch (Throwable ignored) {}
+                    }
+                    if (mGetIeq != null) ieqPreset = ((Integer) mGetIeq.invoke(dax)).intValue();
+                    if (mGetDeEn != null) deEnabled = ((Boolean) mGetDeEn.invoke(dax)).booleanValue();
+                    if (mGetDeAmt != null) deAmount = ((Integer) mGetDeAmt.invoke(dax)).intValue();
+                    if (mGetVlEn != null) vlEnabled = ((Boolean) mGetVlEn.invoke(dax)).booleanValue();
+                    if (mGetVlAmt != null) vlAmount = ((Integer) mGetVlAmt.invoke(dax)).intValue();
+                    if (mGetSvEn != null) svEnabled = ((Boolean) mGetSvEn.invoke(dax)).booleanValue();
+                    if (mGetHvEn != null) hvEnabled = ((Boolean) mGetHvEn.invoke(dax)).booleanValue();
+                    if (mGetBeEn != null) beEnabled = ((Boolean) mGetBeEn.invoke(dax)).booleanValue();
+                    if (mGetRrEn != null) rrEnabled = ((Boolean) mGetRrEn.invoke(dax)).booleanValue();
+                    if (mGetRrAmt != null) rrAmount = ((Integer) mGetRrAmt.invoke(dax)).intValue();
+                    if (version.isEmpty() && mGetDsVer != null) {
+                        Object v = mGetDsVer.invoke(dax);
+                        if (v != null) version = String.valueOf(v);
+                    }
                 }
                 available = true;
                 return (pOn != dsOn || pProf != profile || pHv != hvEnabled);
@@ -2624,25 +3249,25 @@ public class DynEqService {
                     try {
                         switch (k) {
                             case "on":
-                                mSetDsOn.invoke(dax, bv); changed = true; break;
+                                if (mSetDsOn != null) { mSetDsOn.invoke(dax, bv); changed = true; } break;
                             case "profile":
-                                mSetProfile.invoke(dax, Integer.parseInt(v)); changed = true; break;
+                                if (mSetProfile != null) { mSetProfile.invoke(dax, Integer.parseInt(v)); changed = true; } break;
                             case "ieq":
-                                mSetIeq.invoke(dax, clampInt(Integer.parseInt(v), 0, 3)); changed = true; break;
+                                if (mSetIeq != null) { mSetIeq.invoke(dax, clampInt(Integer.parseInt(v), 0, 3)); changed = true; } break;
                             case "de_on":
-                                mSetDeEn.invoke(dax, bv); changed = true; break;
+                                if (mSetDeEn != null) { mSetDeEn.invoke(dax, bv); changed = true; } break;
                             case "de_amt":
-                                mSetDeAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; break;
+                                if (mSetDeAmt != null) { mSetDeAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; } break;
                             case "vl_on":
-                                mSetVlEn.invoke(dax, bv); changed = true; break;
+                                if (mSetVlEn != null) { mSetVlEn.invoke(dax, bv); changed = true; } break;
                             case "vl_amt":
-                                mSetVlAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; break;
+                                if (mSetVlAmt != null) { mSetVlAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; } break;
                             case "sv_on":
-                                mSetSvEn.invoke(dax, bv); changed = true; break;
+                                if (mSetSvEn != null) { mSetSvEn.invoke(dax, bv); changed = true; } break;
                             case "hv_on":
                                 if (mSetHvEn != null) { mSetHvEn.invoke(dax, bv); changed = true; } break;
                             case "be_on":
-                                mSetBeEn.invoke(dax, bv); changed = true; break;
+                                if (mSetBeEn != null) { mSetBeEn.invoke(dax, bv); changed = true; } break;
                             case "rr_on":
                                 if (mSetRrEn != null) { mSetRrEn.invoke(dax, bv); changed = true; } break;
                             case "rr_amt":
@@ -3102,7 +3727,8 @@ public class DynEqService {
 
         void update(boolean enabled, boolean active, String reason, String activeEngine,
                     EngineConfig effCfg, ComputedDsp dsp, DolbyController dolby,
-                    int routeType, int vol, int maxVol, int rotation) {
+                    BtCodecProbe btCodec, DeviceProbe probe, boolean hpEqOn,
+                    int routeType, String routeDeviceName, int vol, int maxVol, int rotation) {
             if (!enabled) {
                 if (posted) {
                     posted = false;
@@ -3111,29 +3737,64 @@ public class DynEqService {
                 }
                 return;
             }
+            boolean isSpk = (routeType == TYPE_BUILTIN_SPEAKER || routeType == TYPE_BUILTIN_SPEAKER_SAFE || routeType == -1);
             int deg = (rotation & 3) * 90;
             boolean isLand = (rotation == 1 || rotation == 3);
             String orientZh = deg + "° " + (isLand ? (rotation == 3 ? "横屏镜像" : "横屏") : (rotation == 2 ? "倒置竖屏" : "竖屏"));
-            String stateZh;
-            if (active) {
-                stateZh = "音效生效 · " + presetZh(effCfg.preset);
-            } else if ("CALL_MODE".equals(reason)) {
-                stateZh = "通话/语音自动旁路";
-            } else if ("ROUTE_OFF".equals(reason)) {
-                stateZh = "已旁路(" + routeName(routeType) + ")";
-            } else if ("MASTER_OFF".equals(reason)) {
-                stateZh = "模块总开关已关闭";
-            } else {
-                stateZh = "已旁路(" + reason + ")";
-            }
-            String title = stateZh + " · " + orientZh;
-            String engZh = "native_iir".equals(activeEngine) ? "原生1.5ms"
-                    : ("compat_fft".equals(activeEngine) ? ("兼容" + effCfg.frameMs + "ms") : "待机");
+            String title;
+            String body;
             String dlbZh = !dolby.available ? "未知"
-                    : (dolby.dsOn ? ("开(" + dolbyProfileZh(dolby.profile) + ")") : "关");
-            String widthZh = (active && "native_iir".equals(activeEngine) && effCfg.width > 0)
-                    ? (isLand ? " · 横屏拓宽生效" : " · 竖屏拓宽收回") : "";
-            String body = "引擎:" + engZh + " | 杜比:" + dlbZh + " | 音量:" + vol + "/" + maxVol + widthZh;
+                    : (dolby.dsOn ? ("开(" + dolbyProfileZh(dolby.profile) + (isSpk ? "" : (dolby.hvEnabled ? "·空间" : "")) + ")") : "直出");
+            if (!isSpk) {
+                String btTag = "";
+                if (btCodec != null && !btCodec.codec.isEmpty()) {
+                    String srStr = btCodec.sampleRate > 0
+                            ? ((btCodec.sampleRate % 1000 == 0 ? String.valueOf(btCodec.sampleRate / 1000) : String.format(Locale.US, "%.1f", btCodec.sampleRate / 1000.0)) + "k")
+                            : "";
+                    btTag = btCodec.codec
+                            + (srStr.isEmpty() ? "" : (" " + srStr))
+                            + (btCodec.bitrateKbps > 0 ? ("/" + btCodec.bitrateKbps + "k") : "");
+                }
+                String hpMode = (dolby.available && dolby.dsOn && dolby.hvEnabled)
+                        ? "杜比空间音频" : (active ? "耳机独立PEQ" : "耳机纯净直出");
+                String devLabel = (routeDeviceName != null && !routeDeviceName.isEmpty()) ? routeDeviceName : routeName(routeType);
+                String wiredTag = "";
+                if (btTag.isEmpty() && probe != null && (routeType == 3 || routeType == 4 || routeType == 11 || routeType == 22)) {
+                    if (probe.wiredSampleRate > 0) {
+                        String srStr = (probe.wiredSampleRate % 1000 == 0)
+                                ? String.valueOf(probe.wiredSampleRate / 1000)
+                                : String.format(Locale.US, "%.1f", probe.wiredSampleRate / 1000.0);
+                        wiredTag = srStr + "k" + (probe.wiredBits > 0 ? ("/" + probe.wiredBits + "bit") : "");
+                    } else if (probe.wiredHiFiOn) {
+                        wiredTag = "Hi-Fi";
+                    }
+                }
+                title = !btTag.isEmpty()
+                        ? (hpMode + " · " + devLabel + " · " + btTag)
+                        : (hpMode + " · " + devLabel + (wiredTag.isEmpty() ? "" : (" · " + wiredTag)));
+                String peqZh = active ? ("耳机PEQ开(" + ("native_iir".equals(activeEngine) ? "1.5ms" : "兼容") + ")")
+                        : (hpEqOn ? "耳机PEQ待机" : "耳机PEQ关");
+                body = "杜比:" + dlbZh + " | " + peqZh + " | 音量:" + vol + "/" + maxVol;
+            } else {
+                String stateZh;
+                if (active) {
+                    stateZh = "音效生效 · " + presetZh(effCfg.preset);
+                } else if ("CALL_MODE".equals(reason)) {
+                    stateZh = "通话/语音自动旁路";
+                } else if ("ROUTE_OFF".equals(reason)) {
+                    stateZh = "已旁路(" + routeName(routeType) + ")";
+                } else if ("MASTER_OFF".equals(reason)) {
+                    stateZh = "模块总开关已关闭";
+                } else {
+                    stateZh = "已旁路(" + reason + ")";
+                }
+                title = stateZh + " · " + orientZh;
+                String engZh = "native_iir".equals(activeEngine) ? "原生1.5ms"
+                        : ("compat_fft".equals(activeEngine) ? ("兼容" + effCfg.frameMs + "ms") : "待机");
+                String widthZh = (active && "native_iir".equals(activeEngine) && effCfg.width > 0)
+                        ? (isLand ? " · 横屏拓宽生效" : " · 竖屏拓宽收回") : "";
+                body = "引擎:" + engZh + " | 杜比:" + dlbZh + " | 音量:" + vol + "/" + maxVol + widthZh;
+            }
             String key = title + "\n" + body;
             lastTitle = title;
             lastBody = body;
@@ -3205,6 +3866,18 @@ public class DynEqService {
             int prio;
         }
 
+        static final class BtProfile {
+            String addr;
+            String name;
+            int codecType;
+            int srMask;
+            int bitsMask;
+            long s1;
+        }
+
+        static final String BT_PROFILES_CONF = "/data/adb/xaga-spk-eq/bt_profiles.conf";
+        static final String BT_SAVE_PREF_FLAG = "/data/adb/xaga-spk-eq/bt_save_pref.flag";
+
         String codec = "";
         int codecType = -1;
         int sampleRate = 0;
@@ -3216,9 +3889,270 @@ public class DynEqService {
         String qualityMode = "";
         int localMaxSr = 0;
         boolean lhdcModActive = false;
+        String deviceAddr = "";
+        String deviceName = "";
+        long droppedTotal = -1L;
+        int droppedDelta = 0;
+        int queueLen = 0;
+        String linkHealth = "good";
+        String savedSummary = "";
+        String autoNote = "";
         long lastPollMs = 0L;
         long fastPollUntilMs = 0L;
+        long btConnectedAtMs = 0L;
+        String restoredAddr = "";
+        String appBtOverrideMode = "";
+        long appBtSavedS1 = -1L;
+        long smartOrigS1 = -1L;
+        int smartBadStreak = 0;
+        long smartGoodSinceMs = 0L;
+        long lastAutoApplyMs = 0L;
         List<SelectableCodec> selectable = new ArrayList<>();
+
+        private static String s1ShortLabel(int type, long s1) {
+            if (type == 12 || type == 10 || type == 9) {
+                if (s1 == 32771L) return "900k";
+                if (s1 == 32770L) return "500k";
+                if (s1 == 32769L) return "400k";
+                if (s1 == 32768L) return "256k";
+                if (s1 == 32772L) return "ABR";
+            } else if (type == 4) {
+                if (s1 == 1000L) return "990k";
+                if (s1 == 1001L) return "660k";
+                if (s1 == 1002L) return "330k";
+                if (s1 == 1003L) return "ABR";
+            }
+            return "";
+        }
+
+        private static String codecShortName(int type) {
+            switch (type) {
+                case 12: return "LHDC V5";
+                case 10: return "LHDC V3";
+                case 9: return "LHDC V2";
+                case 4: return "LDAC";
+                case 3: return "aptX HD";
+                case 2: return "aptX";
+                case 1: return "AAC";
+                case 0: return "SBC";
+                default: return "Codec#" + type;
+            }
+        }
+
+        private static String formatProfileSummary(BtProfile p) {
+            if (p == null) return "";
+            int sr = maxSrFromMask(p.srMask);
+            String srTxt = sr > 0 ? ((sr % 1000 == 0 ? String.valueOf(sr / 1000) : String.format(Locale.US, "%.1f", sr / 1000.0)) + "kHz") : "";
+            int b = (p.bitsMask & 0x04) != 0 ? 32 : ((p.bitsMask & 0x02) != 0 ? 24 : ((p.bitsMask & 0x01) != 0 ? 16 : 0));
+            String q = s1ShortLabel(p.codecType, p.s1);
+            StringBuilder sb = new StringBuilder(codecShortName(p.codecType));
+            if (!srTxt.isEmpty()) sb.append(" · ").append(srTxt);
+            if (b > 0) sb.append("/").append(b).append("bit");
+            if (!q.isEmpty()) sb.append(" · ").append(q);
+            return sb.toString();
+        }
+
+        private static Map<String, BtProfile> loadProfiles() {
+            Map<String, BtProfile> map = new LinkedHashMap<>();
+            String txt = readText(BT_PROFILES_CONF);
+            if (txt == null) return map;
+            for (String raw : txt.split("\n")) {
+                String line = raw.replace("\r", "").trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                String[] ps = line.split("\\|", 6);
+                if (ps.length < 6) continue;
+                try {
+                    BtProfile p = new BtProfile();
+                    p.addr = ps[0].trim();
+                    p.name = ps[1].trim();
+                    p.codecType = Integer.parseInt(ps[2].trim());
+                    p.srMask = Integer.parseInt(ps[3].trim());
+                    p.bitsMask = Integer.parseInt(ps[4].trim());
+                    p.s1 = Long.parseLong(ps[5].trim());
+                    if (!p.addr.isEmpty()) map.put(p.addr, p);
+                } catch (Throwable ignored) {}
+            }
+            return map;
+        }
+
+        private static void saveProfile(BtProfile prof) {
+            if (prof == null || prof.addr == null || prof.addr.isEmpty()) return;
+            Map<String, BtProfile> map = loadProfiles();
+            map.put(prof.addr, prof);
+            StringBuilder sb = new StringBuilder();
+            for (BtProfile p : map.values()) {
+                String cleanName = (p.name == null ? "" : p.name).replace("|", " ").replace("\n", " ").replace("\r", "");
+                sb.append(p.addr).append('|').append(cleanName).append('|')
+                  .append(p.codecType).append('|').append(p.srMask).append('|')
+                  .append(p.bitsMask).append('|').append(p.s1).append('\n');
+            }
+            try {
+                File tmp = new File(BT_PROFILES_CONF + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                tmp.renameTo(new File(BT_PROFILES_CONF));
+            } catch (Throwable ignored) {}
+        }
+
+        private void applyAsyncNoSave(final int t, final int srM, final int btM, final long s1, final String note) {
+            lastAutoApplyMs = System.currentTimeMillis();
+            fastPollUntilMs = lastAutoApplyMs + 3000L;
+            autoNote = note != null ? note : "";
+            log("蓝牙自动调节: " + autoNote + " (type=" + t + " sr=" + srM + " bits=" + btM + " s1=" + s1 + ")");
+            new Thread(() -> {
+                try {
+                    String spkeqBin = "/data/adb/modules/xaga_spk_eq/bin/spkeq";
+                    if (!new File(spkeqBin).exists()) return;
+                    Process p = new ProcessBuilder("sh", spkeqBin, "btcodec", "--nosave",
+                            String.valueOf(t), String.valueOf(srM), String.valueOf(btM), String.valueOf(s1))
+                            .redirectErrorStream(true).start();
+                    p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS);
+                    try { p.destroy(); } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {}
+            }, "bt-auto-codec").start();
+        }
+
+        void consumeSavePrefFlag() {
+            File sf = new File(BT_SAVE_PREF_FLAG);
+            if (!sf.exists()) return;
+            String txt = readText(BT_SAVE_PREF_FLAG);
+            try { sf.delete(); } catch (Throwable ignored) {}
+            if (txt == null || deviceAddr.isEmpty()) return;
+            String[] ps = txt.trim().split("\\s+");
+            if (ps.length < 4) return;
+            try {
+                BtProfile p = new BtProfile();
+                p.addr = deviceAddr;
+                p.name = deviceName;
+                p.codecType = Integer.parseInt(ps[0]);
+                p.srMask = Integer.parseInt(ps[1]);
+                p.bitsMask = Integer.parseInt(ps[2]);
+                p.s1 = Long.parseLong(ps[3]);
+                saveProfile(p);
+                savedSummary = formatProfileSummary(p);
+                smartOrigS1 = -1L;
+                smartBadStreak = 0;
+                autoNote = "";
+                log("已记住耳机偏好 [" + (deviceName.isEmpty() ? deviceAddr : deviceName) + "] -> " + savedSummary);
+            } catch (Throwable ignored) {}
+        }
+
+        void autoManage(boolean isBt, EngineConfig cfg, AppRule activeRule) {
+            if (!isBt) {
+                btConnectedAtMs = 0L;
+                restoredAddr = "";
+                appBtOverrideMode = "";
+                appBtSavedS1 = -1L;
+                smartOrigS1 = -1L;
+                smartBadStreak = 0;
+                smartGoodSinceMs = 0L;
+                autoNote = "";
+                return;
+            }
+            consumeSavePrefFlag();
+            long now = System.currentTimeMillis();
+            if (btConnectedAtMs == 0L) btConnectedAtMs = now;
+            if (deviceAddr.isEmpty() || codecType < 0) return;
+
+            Map<String, BtProfile> profs = loadProfiles();
+            BtProfile saved = profs.get(deviceAddr);
+            savedSummary = formatProfileSummary(saved);
+
+            // 1) 重连自动恢复该耳机偏好（连接稳定 1.2s 后执行一次）
+            if (cfg.btAutoRestore && saved != null && !deviceAddr.equals(restoredAddr) && (now - btConnectedAtMs >= 1200L)) {
+                restoredAddr = deviceAddr;
+                boolean needRestore = (saved.codecType != codecType)
+                        || (saved.srMask > 0 && saved.srMask != sampleRateMask)
+                        || (saved.bitsMask > 0 && saved.bitsMask != bitsMask)
+                        || (saved.s1 > 0L && saved.s1 != codecSpecific1);
+                if (needRestore && (now - lastAutoApplyMs >= 2500L)) {
+                    applyAsyncNoSave(saved.codecType, saved.srMask, saved.bitsMask, saved.s1,
+                            "已按记忆恢复：" + savedSummary);
+                    return;
+                }
+            }
+
+            // 2) 前台 App 规则联动蓝牙低延迟 / 高音质
+            String wantBtMode = (cfg.appAuto && activeRule != null) ? activeRule.btMode : "";
+            boolean isLhdc = (codecType == 12 || codecType == 10 || codecType == 9);
+            boolean isLdac = (codecType == 4);
+            if ((isLhdc || isLdac) && !wantBtMode.equals(appBtOverrideMode) && (now - lastAutoApplyMs >= 2500L)) {
+                if ("lowlat".equals(wantBtMode)) {
+                    if (appBtOverrideMode.isEmpty()) {
+                        appBtSavedS1 = (smartOrigS1 > 0L) ? smartOrigS1 : codecSpecific1;
+                    }
+                    long lowS1 = isLhdc ? 32768L : 1002L;
+                    appBtOverrideMode = "lowlat";
+                    if (codecSpecific1 != lowS1) {
+                        applyAsyncNoSave(codecType, sampleRateMask, bitsMask, lowS1,
+                                "App 联动低延迟 (" + (activeRule != null ? activeRule.label : "") + ")");
+                        return;
+                    }
+                } else if ("hires".equals(wantBtMode)) {
+                    long hiS1 = (saved != null && saved.codecType == codecType && saved.s1 > 0L && saved.s1 != 32768L && saved.s1 != 1002L)
+                            ? saved.s1 : (isLhdc ? 32770L : 1000L);
+                    appBtOverrideMode = "hires";
+                    if (codecSpecific1 != hiS1) {
+                        applyAsyncNoSave(codecType, sampleRateMask, bitsMask, hiS1,
+                                "App 联动高音质 (" + (activeRule != null ? activeRule.label : "") + ")");
+                        return;
+                    }
+                } else {
+                    // 退出低延迟 App，恢复先前或已保存的高音质码率
+                    long restoreS1 = appBtSavedS1 > 0L ? appBtSavedS1
+                            : ((saved != null && saved.codecType == codecType && saved.s1 > 0L) ? saved.s1 : -1L);
+                    appBtOverrideMode = "";
+                    appBtSavedS1 = -1L;
+                    if (restoreS1 > 0L && restoreS1 != codecSpecific1) {
+                        applyAsyncNoSave(codecType, sampleRateMask, bitsMask, restoreS1,
+                                "退出游戏已恢复 " + s1ShortLabel(codecType, restoreS1));
+                        return;
+                    }
+                }
+            }
+
+            // 3) 强干扰智能防卡顿「聪明降档」（仅降一档防掉至 256k，稳定 20s 后自动回升）
+            if (!cfg.btSmartAbr || !"lowlat".equals(appBtOverrideMode)) {
+                if (cfg.btSmartAbr && (isLhdc || isLdac) && (now - lastAutoApplyMs >= 4000L)) {
+                    if ("poor".equals(linkHealth)) {
+                        smartBadStreak++;
+                        smartGoodSinceMs = 0L;
+                        if (smartBadStreak >= 2) {
+                            smartBadStreak = 0;
+                            long stepDown = -1L;
+                            if (isLhdc && codecSpecific1 == 32771L) stepDown = 32770L; // 900k -> 500k
+                            else if (isLhdc && codecSpecific1 == 32770L) stepDown = 32769L; // 500k -> 400k
+                            else if (isLdac && codecSpecific1 == 1000L) stepDown = 1001L; // 990k -> 660k
+                            if (stepDown > 0L) {
+                                if (smartOrigS1 < 0L) smartOrigS1 = codecSpecific1;
+                                applyAsyncNoSave(codecType, sampleRateMask, bitsMask, stepDown,
+                                        "链路干扰已自动降一档至 " + s1ShortLabel(codecType, stepDown));
+                            }
+                        }
+                    } else if ("good".equals(linkHealth)) {
+                        smartBadStreak = 0;
+                        if (smartOrigS1 > 0L && smartOrigS1 != codecSpecific1) {
+                            if (smartGoodSinceMs == 0L) smartGoodSinceMs = now;
+                            else if (now - smartGoodSinceMs >= 20000L) {
+                                long targetUp = smartOrigS1;
+                                smartOrigS1 = -1L;
+                                smartGoodSinceMs = 0L;
+                                applyAsyncNoSave(codecType, sampleRateMask, bitsMask, targetUp,
+                                        "链路恢复已自动回升至 " + s1ShortLabel(codecType, targetUp));
+                            }
+                        } else {
+                            smartGoodSinceMs = 0L;
+                        }
+                    } else {
+                        smartGoodSinceMs = 0L;
+                    }
+                } else {
+                    smartBadStreak = 0;
+                    smartGoodSinceMs = 0L;
+                }
+            }
+        }
 
         void checkLhdcMod() {
             lhdcModActive = new File("/data/vendor/lhdcv5/shim.so").exists()
@@ -3336,6 +4270,13 @@ public class DynEqService {
                     codecSpecific1 = 0L;
                     qualityMode = "";
                     localMaxSr = 0;
+                    deviceAddr = "";
+                    deviceName = "";
+                    droppedTotal = -1L;
+                    droppedDelta = 0;
+                    queueLen = 0;
+                    linkHealth = "good";
+                    savedSummary = "";
                     selectable = new ArrayList<>();
                     lastPollMs = now;
                     return true;
@@ -3365,6 +4306,13 @@ public class DynEqService {
             int nBr = 0;
             long nS1 = 0L;
             String nQm = "";
+            String nActiveSuffix = "";
+            String nAddr = "";
+            String nName = "";
+            long nDropped = -1L;
+            int nQueue = 0;
+            boolean inBonded = false;
+            Map<String, String[]> bondedBySuffix = new LinkedHashMap<>();
             boolean sectionValid = false;
             List<SelectableCodec> nSel = new ArrayList<>();
             List<SelectableCodec> nLoc = new ArrayList<>();
@@ -3374,6 +4322,32 @@ public class DynEqService {
                 try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = br.readLine()) != null) {
+                        String trimmed = line.trim();
+                        if (trimmed.equals("Bonded devices:")) {
+                            inBonded = true;
+                            continue;
+                        } else if (inBonded) {
+                            if (trimmed.isEmpty() || !trimmed.contains(":")) {
+                                inBonded = false;
+                            } else if (trimmed.length() >= 17 && trimmed.charAt(2) == ':' && trimmed.charAt(5) == ':') {
+                                String mac = trimmed.substring(0, 17).toUpperCase(Locale.US);
+                                String nm = "";
+                                int rb = trimmed.indexOf(']');
+                                if (rb > 0 && rb + 1 < trimmed.length()) nm = trimmed.substring(rb + 1).trim();
+                                String suf = mac.substring(mac.length() - 5);
+                                bondedBySuffix.put(suf, new String[]{ mac, nm });
+                                continue;
+                            }
+                        }
+                        if (line.contains("A2dpStateMachine for ") && line.contains("(Active)")) {
+                            String rawMac = extractBetween(line, "A2dpStateMachine for ", " ");
+                            if (rawMac.length() >= 5) nActiveSuffix = rawMac.substring(rawMac.length() - 5).toUpperCase(Locale.US);
+                        } else if (nActiveSuffix.isEmpty() && line.contains("mActiveDevice:")) {
+                            String rawMac = extractBetween(line, "mActiveDevice:", " ");
+                            if (rawMac.length() >= 5 && !rawMac.equalsIgnoreCase("null")) {
+                                nActiveSuffix = rawMac.substring(rawMac.length() - 5).toUpperCase(Locale.US);
+                            }
+                        }
                         if (line.contains("mCodecConfig:") && line.contains("codecName:") && !line.contains("0x0(NONE)")) {
                             String cn = extractBetween(line, "codecName:", ",}");
                             String ctS = extractBetween(line, "mCodecType:", ",}");
@@ -3412,6 +4386,12 @@ public class DynEqService {
                             sectionValid = false;
                         } else if (line.contains("Config: Rate=")) {
                             sectionValid = true;
+                        } else if (sectionValid && line.contains("Packet counts (expected/dropped)")) {
+                            int sl = line.lastIndexOf('/');
+                            if (sl > 0) nDropped = parseFirstInt(line.substring(sl + 1));
+                        } else if (sectionValid && line.contains("saved transmit queue length")) {
+                            int col = line.indexOf(':');
+                            if (col > 0) nQueue = parseFirstInt(line.substring(col + 1));
                         } else if (sectionValid && (line.contains("LHDC quality mode") || line.contains("LDAC quality mode"))) {
                             int col = line.indexOf(':');
                             if (col > 0) {
@@ -3437,6 +4417,15 @@ public class DynEqService {
                     try { proc.destroy(); } catch (Throwable ignored) {}
                 }
             }
+            if (!nActiveSuffix.isEmpty()) {
+                String[] info = bondedBySuffix.get(nActiveSuffix);
+                if (info != null) {
+                    nAddr = info[0];
+                    nName = info[1];
+                } else {
+                    nAddr = "XX:XX:XX:XX:" + nActiveSuffix;
+                }
+            }
             int nLocalMax = 0;
             for (SelectableCodec lc : nLoc) {
                 if (lc.type == nType) {
@@ -3444,6 +4433,14 @@ public class DynEqService {
                     break;
                 }
             }
+            int nDropDelta = 0;
+            if (nDropped >= 0L && droppedTotal >= 0L && nDropped >= droppedTotal && nAddr.equals(deviceAddr)) {
+                nDropDelta = (int) Math.min(9999L, nDropped - droppedTotal);
+            }
+            String nHealth = (nDropDelta >= 15 || nQueue >= 4) ? "poor"
+                    : ((nDropDelta >= 4 || nQueue >= 2) ? "warn" : "good");
+            String pHealth = linkHealth;
+            String pAddr = deviceAddr;
             codec = nCodec;
             codecType = nType;
             sampleRate = nSr;
@@ -3454,10 +4451,17 @@ public class DynEqService {
             codecSpecific1 = nS1;
             qualityMode = nQm;
             localMaxSr = nLocalMax;
+            deviceAddr = nAddr;
+            deviceName = nName;
+            droppedTotal = nDropped;
+            droppedDelta = nDropDelta;
+            queueLen = nQueue;
+            linkHealth = nHealth;
             selectable = nSel;
             return !codec.equals(pCodec) || codecType != pType || sampleRate != pSr
                     || bits != pBits || bitrateKbps != pBr || codecSpecific1 != pS1
-                    || !qualityMode.equals(pQm) || selectable.size() != pSelSz;
+                    || !qualityMode.equals(pQm) || !linkHealth.equals(pHealth)
+                    || !deviceAddr.equals(pAddr) || selectable.size() != pSelSz;
         }
 
         private static int highestBit(int mask, int[] order) {
@@ -3627,10 +4631,10 @@ public class DynEqService {
 
     static void writeStatusJson(EngineConfig cfg, EngineConfig effCfg, AppRule activeRule,
                                 ComputedDsp dsp, PaController pa, BaselineInfo baseline, DolbyController dolby,
-                                BtCodecProbe btCodec,
+                                BtCodecProbe btCodec, DeviceProbe probe,
                                 boolean active, String reason, String bypassReason, int audioMode, String activeEngine,
                                 boolean nativeAvailable, boolean nativeFused,
-                                int routeType, int vol, int maxVol, int rotation) {
+                                int routeType, String routeDeviceName, int vol, int maxVol, int rotation) {
         try {
             StringBuilder sb = new StringBuilder(3000);
             sb.append("{\n");
@@ -3643,6 +4647,11 @@ public class DynEqService {
             sb.append("  \"notifyStatus\": ").append(cfg.notifyStatus).append(",\n");
             sb.append("  \"daxEnhance\": ").append(cfg.daxEnhance).append(",\n");
             sb.append("  \"dolbySceneAuto\": ").append(cfg.dolbySceneAuto).append(",\n");
+            sb.append("  \"btAutoRestore\": ").append(cfg.btAutoRestore).append(",\n");
+            sb.append("  \"btSmartAbr\": ").append(cfg.btSmartAbr).append(",\n");
+            sb.append("  \"hpEqOn\": ").append(cfg.hpEqOn).append(",\n");
+            sb.append("  \"hpPreset\": \"").append(jsonEscape(cfg.hpPreset)).append("\",\n");
+            sb.append("  \"wiredName\": \"").append(jsonEscape(cfg.wiredName != null ? cfg.wiredName : "")).append("\",\n");
             sb.append("  \"engineMode\": \"").append(jsonEscape(cfg.engineMode)).append("\",\n");
             sb.append("  \"activeEngine\": \"").append(jsonEscape(activeEngine)).append("\",\n");
             sb.append("  \"nativeAvailable\": ").append(nativeAvailable).append(",\n");
@@ -3651,6 +4660,7 @@ public class DynEqService {
                     "native_iir".equals(activeEngine) ? 1.5f : (float) effCfg.frameMs));
             sb.append("  \"routeType\": ").append(routeType).append(",\n");
             sb.append("  \"routeName\": \"").append(jsonEscape(routeName(routeType))).append("\",\n");
+            sb.append("  \"routeDeviceName\": \"").append(jsonEscape(routeDeviceName != null ? routeDeviceName : "")).append("\",\n");
             sb.append("  \"externalRoute\": ").append(dsp != null && dsp.externalRoute).append(",\n");
             sb.append("  \"masterOff\": ").append(cfg.forceOff).append(",\n");
             sb.append("  \"allDevices\": ").append(cfg.allDevices).append(",\n");
@@ -3715,6 +4725,7 @@ public class DynEqService {
             sb.append("    \"sdk\": \"").append(jsonEscape(baseline.sdk)).append("\",\n");
             sb.append("    \"sha256\": \"").append(jsonEscape(baseline.sha256)).append("\",\n");
             sb.append("    \"daxEnhanced\": ").append(baseline.daxEnhanced).append(",\n");
+            sb.append("    \"policyHiRes\": ").append(baseline.policyHiRes).append(",\n");
             sb.append("    \"device\": \"").append(jsonEscape(baseline.device)).append("\",\n");
             sb.append("    \"isXaga\": ").append(baseline.isXaga).append("\n");
             sb.append("  },\n");
@@ -3750,6 +4761,13 @@ public class DynEqService {
             sb.append("    \"qualityMode\": \"").append(jsonEscape(btCodec != null ? btCodec.qualityMode : "")).append("\",\n");
             sb.append("    \"localMaxSr\": ").append(btCodec != null ? btCodec.localMaxSr : 0).append(",\n");
             sb.append("    \"lhdcModActive\": ").append(btCodec != null && btCodec.lhdcModActive).append(",\n");
+            sb.append("    \"deviceAddr\": \"").append(jsonEscape(btCodec != null ? btCodec.deviceAddr : "")).append("\",\n");
+            sb.append("    \"deviceName\": \"").append(jsonEscape(btCodec != null ? btCodec.deviceName : "")).append("\",\n");
+            sb.append("    \"droppedDelta\": ").append(btCodec != null ? btCodec.droppedDelta : 0).append(",\n");
+            sb.append("    \"queueLen\": ").append(btCodec != null ? btCodec.queueLen : 0).append(",\n");
+            sb.append("    \"linkHealth\": \"").append(jsonEscape(btCodec != null ? btCodec.linkHealth : "good")).append("\",\n");
+            sb.append("    \"savedSummary\": \"").append(jsonEscape(btCodec != null ? btCodec.savedSummary : "")).append("\",\n");
+            sb.append("    \"autoNote\": \"").append(jsonEscape(btCodec != null ? btCodec.autoNote : "")).append("\",\n");
             sb.append("    \"selectable\": [");
             if (btCodec != null && btCodec.selectable != null) {
                 for (int i = 0; i < btCodec.selectable.size(); i++) {
@@ -3762,6 +4780,14 @@ public class DynEqService {
                 }
             }
             sb.append("]\n");
+            sb.append("  },\n");
+
+            sb.append("  \"wiredHiFi\": {\n");
+            sb.append("    \"hifiState\": ").append(probe != null && probe.wiredHiFiOn).append(",\n");
+            sb.append("    \"policyHiRes\": ").append(baseline.policyHiRes).append(",\n");
+            sb.append("    \"sampleRate\": ").append(probe != null ? probe.wiredSampleRate : 0).append(",\n");
+            sb.append("    \"bits\": ").append(probe != null ? probe.wiredBits : 0).append(",\n");
+            sb.append("    \"format\": \"").append(jsonEscape(probe != null ? probe.wiredFormat : "")).append("\"\n");
             sb.append("  },\n");
 
             // 绘制用的采样曲线（固定返回物理上扬 1012H 与物理下扬 1216 的净频响）
@@ -3890,10 +4916,69 @@ public class DynEqService {
         String lastMatchLogKey = "";
         int savedAppVol = -1;
         String volOverridePkg = "";
+        long lastPaTickMs = 0L;
+
+        // 局部快通道缓存（杜比单独开关/情景切换时零重算、零触碰 EQ，毫秒级生效）
+        EngineConfig lastCfg = null;
+        EngineConfig lastEffCfg = null;
+        AppRule lastActiveRule = null;
+        String lastReason = "";
+        String lastBypassReason = "";
+        int lastAudioMode = AUDIO_MODE_NORMAL;
+        boolean lastNativeAvail = false;
+        boolean lastNativeFused = false;
+        String lastRouteDeviceName = "";
+        int lastMaxVol = 15;
+
+        // 事件驱动即时唤醒：监听配置/命令/槽位文件变更，干掉 400ms 固定轮询死等（<3ms 响应）
+        final Object wakeLock = new Object();
+        final boolean[] wakeFlag = { false };
+        final boolean[] dolbyFastWake = { false };
+        final int obsMask = FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO | FileObserver.CREATE | FileObserver.DELETE;
+        FileObserver dirObserver = null;
+        FileObserver slotObserver = null;
+        try {
+            new File(SLOTS_DIR).mkdirs();
+            dirObserver = new FileObserver(DIR, obsMask) {
+                @Override
+                public void onEvent(int event, String path) {
+                    if (path == null) return;
+                    if ("status.json".equals(path) || "status.json.tmp".equals(path)
+                            || "service.log".equals(path) || "native_mount.log".equals(path)
+                            || "baseline.conf".equals(path) || path.endsWith(".tmp")) {
+                        return;
+                    }
+                    synchronized (wakeLock) {
+                        if ("dolby_cmd".equals(path)) dolbyFastWake[0] = true;
+                        wakeFlag[0] = true;
+                        wakeLock.notifyAll();
+                    }
+                }
+            };
+            dirObserver.startWatching();
+            slotObserver = new FileObserver(SLOTS_DIR, obsMask) {
+                @Override
+                public void onEvent(int event, String path) {
+                    if (path == null || path.endsWith(".tmp")) return;
+                    synchronized (wakeLock) {
+                        wakeFlag[0] = true;
+                        wakeLock.notifyAll();
+                    }
+                }
+            };
+            slotObserver.startWatching();
+            log("FileObserver 事件即时唤醒已就绪 (DIR + slots)");
+        } catch (Throwable t) {
+            log("FileObserver 不可用，回退轮询: " + t.getClass().getSimpleName());
+        }
+        final FileObserver dirObsRef = dirObserver;
+        final FileObserver slotObsRef = slotObserver;
 
         // 退出时优雅恢复硬件 PA 寄存器与释放 effect
         final DynamicsProcessing[] dpRef = new DynamicsProcessing[1];
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try { if (dirObsRef != null) dirObsRef.stopWatching(); } catch (Throwable ignored) {}
+            try { if (slotObsRef != null) slotObsRef.stopWatching(); } catch (Throwable ignored) {}
             try { dolby.release(); } catch (Throwable ignored) {}
             try { nativeFx.release(); } catch (Throwable ignored) {}
             try { if (dpRef[0] != null) dpRef[0].release(); } catch (Throwable ignored) {}
@@ -3902,6 +4987,32 @@ public class DynEqService {
 
         while (true) {
             try {
+                // 杜比独立局部快通道：仅 dolby_cmd 触发时直接下发杜比并刷新状态，零触碰 EQ/PA/路由
+                boolean isFastDolby = false;
+                synchronized (wakeLock) {
+                    if (dolbyFastWake[0]) {
+                        dolbyFastWake[0] = false;
+                        isFastDolby = true;
+                    }
+                }
+                if (isFastDolby && lastCfg != null && lastEffCfg != null && lastRoute != Integer.MIN_VALUE) {
+                    if (dolby.processCommandFile()) {
+                        writeStatusJson(lastCfg, lastEffCfg, lastActiveRule, lastDsp, pa, baseline, dolby, btCodec, probe,
+                                lastActive, lastReason, lastBypassReason, lastAudioMode,
+                                activeEngine, lastNativeAvail, lastNativeFused, lastRoute, lastRouteDeviceName, lastVol, lastMaxVol, lastRot);
+                        notifier.update(lastCfg.notifyStatus, lastActive, lastReason, activeEngine, lastEffCfg, lastDsp, dolby,
+                                btCodec, probe, lastCfg.hpEqOn, lastRoute, lastRouteDeviceName, lastVol, lastMaxVol, lastRot);
+                        lastStatusMs = System.currentTimeMillis();
+                        synchronized (wakeLock) {
+                            if (!wakeFlag[0]) {
+                                try { wakeLock.wait(400); } catch (Throwable ignored) {}
+                            }
+                            wakeFlag[0] = false;
+                        }
+                        continue;
+                    }
+                }
+
                 long loopNow = System.currentTimeMillis();
                 baseline.refresh();
                 boolean dolbyChanged = dolby.processCommandFile() || dolby.poll(false);
@@ -3920,16 +5031,19 @@ public class DynEqService {
                 }
                 boolean isBtRoute = (rt == 8 || rt == 26 || rt == 27); // A2DP / BLE_HEADSET / BLE_SPEAKER
                 boolean btCodecChanged = btCodec.poll(isBtRoute, rt != lastRoute);
-                boolean routeOk = !cfg.forceOff && (isSpeaker || cfg.allDevices);
+                boolean wiredHiFiChanged = probe.syncWiredHiFi(rt, inCallOrVoip, rt != lastRoute);
+                String routeDeviceName = probe.resolveDeviceName(rt, btCodec, cfg.wiredName, baseline.isXaga);
+                boolean hpPeqActive = externalRoute && cfg.hpEqOn;
+                boolean routeOk = !cfg.forceOff && (isSpeaker || cfg.allDevices || hpPeqActive);
                 if (!cfg.forceOff && rt != lastRoute) {
-                    log("路由变化 -> " + routeName(rt) + "(" + rt + ") "
+                    log("路由变化 -> " + routeName(rt) + "(" + rt + ") [" + routeDeviceName + "] "
                             + (routeOk ? (externalRoute ? "耳机/外接纯净模式（已跳过扬声器校准）" : "生效") : "旁路"));
                     lastRoute = rt;
                 }
 
-                // 应用专属音效匹配（未启用或无规则时零开销；3 秒切歌保持防闪烁；删改规则立即生效）
+                // 应用专属音效匹配（未启用或无规则时零开销；3 秒切歌保持防闪烁；删改规则立即生效；蓝牙场景亦支持联动低延迟/高音质）
                 AppRule activeRule = null;
-                if (cfg.appAuto && !cfg.forceOff && routeOk) {
+                if (cfg.appAuto && !cfg.forceOff && (routeOk || isBtRoute)) {
                     Map<String, AppRule> rules = loadAppRules();
                     if (!rules.isEmpty()) {
                         AppRule hit = probe.findActiveMatchedRule(rules);
@@ -3962,7 +5076,8 @@ public class DynEqService {
 
                 String matchKey = (activeRule == null) ? ""
                         : (activeRule.pkg + "->" + activeRule.target + "@" + activeRule.frameMs
-                           + "#v" + activeRule.volPct + "#m" + activeRule.mbcMode);
+                           + "#v" + activeRule.volPct + "#m" + activeRule.mbcMode + "#b" + activeRule.btMode);
+                btCodec.autoManage(isBtRoute, cfg, activeRule);
                 if (!matchKey.equals(lastMatchLogKey)) {
                     if (activeRule != null) {
                         log("APP匹配 " + activeRule.label + " (" + activeRule.pkg + ") -> "
@@ -4004,7 +5119,7 @@ public class DynEqService {
                         ? cfg.deriveWith(activeRule.target, activeRule.frameMs, activeRule.mbcMode)
                         : cfg;
                 if (externalRoute) {
-                    effCfg = effCfg.deriveForExternal();
+                    effCfg = cfg.hpEqOn ? effCfg.deriveForHeadphonePeq() : effCfg.deriveForExternal();
                 }
 
                 boolean needRot = !externalRoute && (effCfg.asym || Math.abs(effCfg.balPort) > 0.01f
@@ -4180,15 +5295,30 @@ public class DynEqService {
                     lastRot = rot;
                 }
 
-                // 硬件 PA 推力与看门狗维护（严格仅内置扬声器生效；pa_drive==0 时完全只读）
-                pa.tick(cfg.paDrive, wantActive && isSpeaker, stateChanged);
+                // 硬件 PA 推力与看门狗维护（节流 2s，避免阻塞快速调参响应；pa_drive==0 时完全只读）
+                long now = System.currentTimeMillis();
+                if (stateChanged || now - lastPaTickMs >= 2000L) {
+                    pa.tick(cfg.paDrive, wantActive && isSpeaker, stateChanged);
+                    lastPaTickMs = now;
+                }
+
+                boolean devNameChanged = !routeDeviceName.equals(lastRouteDeviceName);
+                lastCfg = cfg;
+                lastEffCfg = effCfg;
+                lastActiveRule = activeRule;
+                lastReason = reason;
+                lastBypassReason = bypassReason;
+                lastAudioMode = audioMode;
+                lastNativeAvail = nativeAvail;
+                lastNativeFused = nativeFused;
+                lastRouteDeviceName = routeDeviceName;
+                lastMaxVol = maxVol;
 
                 // 定期刷新遥测 JSON 与通知栏状态（状态变化立写，或每 2 秒更新电量/音量/PA/杜比读数）
-                long now = System.currentTimeMillis();
-                if (stateChanged || dolbyChanged || btCodecChanged || vol != lastVol || rot != lastRot || now - lastStatusMs >= 2000) {
-                    writeStatusJson(cfg, effCfg, activeRule, dsp, pa, baseline, dolby, btCodec, wantActive, reason, bypassReason, audioMode,
-                            activeEngine, nativeAvail, nativeFused, rt, vol, maxVol, rot);
-                    notifier.update(cfg.notifyStatus, wantActive, reason, activeEngine, effCfg, dsp, dolby, rt, vol, maxVol, rot);
+                if (stateChanged || dolbyChanged || btCodecChanged || wiredHiFiChanged || devNameChanged || vol != lastVol || rot != lastRot || now - lastStatusMs >= 2000) {
+                    writeStatusJson(cfg, effCfg, activeRule, dsp, pa, baseline, dolby, btCodec, probe, wantActive, reason, bypassReason, audioMode,
+                            activeEngine, nativeAvail, nativeFused, rt, routeDeviceName, vol, maxVol, rot);
+                    notifier.update(cfg.notifyStatus, wantActive, reason, activeEngine, effCfg, dsp, dolby, btCodec, probe, cfg.hpEqOn, rt, routeDeviceName, vol, maxVol, rot);
                     lastStatusMs = now;
                     lastVol = vol;
                     lastRot = rot;
@@ -4196,7 +5326,12 @@ public class DynEqService {
             } catch (Throwable t) {
                 log("loop error: " + t.getClass().getSimpleName() + ": " + t.getMessage());
             }
-            try { Thread.sleep(400); } catch (Throwable ignored) {}
+            synchronized (wakeLock) {
+                if (!wakeFlag[0]) {
+                    try { wakeLock.wait(400); } catch (Throwable ignored) {}
+                }
+                wakeFlag[0] = false;
+            }
         }
     }
 }

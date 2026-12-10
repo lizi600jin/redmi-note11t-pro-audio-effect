@@ -713,9 +713,10 @@ public:
             }
 
             // 5. 1.5 ms look-ahead stereo-linked limiter + per-unit excursion ceiling guard
+            // 耳机纯净模式（limEnabled_=false 且 ceil>=0dB）完全直通，零 1.5ms 延迟、零削波染色
             if (limEnabled_) {
                 limiter_.process(l, r);
-            } else {
+            } else if (limiter_.ceilLinL < 0.999 || limiter_.ceilLinR < 0.999) {
                 l = LookAheadLimiter::softClipTo(l, limiter_.ceilLinL);
                 r = LookAheadLimiter::softClipTo(r, limiter_.ceilLinR);
             }
