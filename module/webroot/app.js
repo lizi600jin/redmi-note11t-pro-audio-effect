@@ -2508,10 +2508,23 @@
     $('swAsym').checked = st.asym !== false;
     if ($('swNotifyStatus')) $('swNotifyStatus').checked = st.notifyStatus !== false;
     if ($('swDaxEnhance')) $('swDaxEnhance').checked = st.daxEnhance !== false;
+    if ($('swDolbySceneAuto')) $('swDolbySceneAuto').checked = st.dolbySceneAuto !== false;
     $('swAllDev').checked = !!bundle.allDevices;
 
-    // v1.1 原厂杜比基线自检告警条（ok / ok_sdk_diff / compat 均已正常挂载，仅不兼容格式弹提示）
+    // v1.2 机型自检温和提示（非 xaga 机型）+ 杜比基线自检告警条
     var blInfo = st.baseline || {};
+    var devWarn = $('deviceWarn');
+    if (devWarn) {
+      var dismissed = false;
+      try { dismissed = sessionStorage.getItem('spkeq_dev_warn_dismissed') === '1'; } catch (_) {}
+      var showDevWarn = (blInfo.isXaga === false) && !dismissed;
+      devWarn.classList.toggle('hidden', !showDevWarn);
+      if (showDevWarn) {
+        var dName = blInfo.device || '未知机型';
+        $('deviceWarnTitle').textContent = '当前设备 (' + dName + ') 非 xaga · 通用兼容模式';
+        $('deviceWarnDesc').textContent = '内置扬声器声学曲线按 Redmi Note 11T Pro (xaga) 腔体实测定制，音效不一定适配本机；自研 1.5 ms 引擎、自定义 PEQ 与杜比总控均正常可用，建议在自定义槽位微调。';
+      }
+    }
     var blWarn = $('baselineWarn');
     if (blWarn) {
       var badBl = (blInfo.status === 'changed');
@@ -2522,29 +2535,73 @@
       }
     }
 
-    // v1.1 杜比全景声实时总控
+    // v1.2 杜比全景声实时总控（支持外放/耳机双场景独立记忆与耳机空间虚拟环绕）
     var db = st.dolby || {};
     var dbProfNames = { 0: '智能', 1: '影院', 2: '音乐', 3: '自定义', 8: '人声' };
     var dbAvail = !!db.available;
+    var isHpScene = (db.activeScene === 'headphone' || !!st.externalRoute);
     if ($('dolbyPill')) {
       $('dolbyPill').className = 'dolby-pill' + (dbAvail ? (db.dsOn ? ' live' : ' warn') : '');
       $('dolbyPill').textContent = !dbAvail ? '未连接'
         : (db.dsOn ? ('已开启 · ' + (dbProfNames[db.profile] || db.profileName || ('模式 ' + db.profile))) : '已关闭');
     }
+    if ($('dolbyScenePill')) {
+      var scEl = $('dolbyScenePill');
+      scEl.className = 'dolby-scene-pill' + (isHpScene ? ' hp' : '');
+      scEl.textContent = isHpScene
+        ? ((st.routeName === 'bt_a2dp' || st.routeName === 'ble_headset') ? '蓝牙耳机场景' : '耳机场景')
+        : '外放场景';
+    }
+    var bt = st.btCodec || {};
+    state.lastBtCodec = bt;
+    var btCodecName = bt.codec || '';
+    var btSrKhz = bt.sampleRate ? ((bt.sampleRate % 1000 === 0) ? (bt.sampleRate / 1000) : (bt.sampleRate / 1000).toFixed(1)) : '';
+    var btHiRes = /LHDC|LDAC|aptX HD/i.test(btCodecName) || (bt.sampleRate >= 96000);
+    if ($('btCodecPill')) {
+      var bcEl = $('btCodecPill');
+      if (isHpScene && btCodecName) {
+        var bcTxt = btCodecName;
+        if (btSrKhz) bcTxt += ' · ' + btSrKhz + 'kHz';
+        if (bt.bits) bcTxt += '/' + bt.bits + 'bit';
+        if (bt.bitrateKbps > 0) bcTxt += ' · ' + bt.bitrateKbps + 'k';
+        bcEl.textContent = bcTxt + ' ▾';
+        bcEl.className = 'bt-codec-pill' + (btHiRes ? ' hires' : '');
+      } else {
+        bcEl.className = 'bt-codec-pill hidden';
+      }
+    }
+    if ($('btCodecModal') && !$('btCodecModal').classList.contains('hidden')) {
+      renderBtCodecModal();
+    }
     if ($('dolbySub')) {
-      $('dolbySub').textContent = (blInfo.daxEnhanced ? '底层增强已挂载 · ' : '')
+      $('dolbySub').textContent = (blInfo.daxEnhanced ? '外放增强已挂载 · ' : '')
         + (db.version ? (db.version + ' · ') : '')
-        + (!dbAvail && blInfo.status === 'missing' ? '当前 ROM 未集成杜比，自研 1.5 ms 引擎独立生效' : '仅优化外放，蓝牙/耳机保持原厂');
+        + (!dbAvail && blInfo.status === 'missing'
+            ? '当前 ROM 未集成杜比，自研 1.5 ms 引擎独立生效'
+            : (isHpScene
+                ? (bt.lhdcModActive
+                    ? 'lhdcv5-xaga 已协同 · 蓝牙零 EQ 染色 + 双耳空间虚拟环绕'
+                    : '蓝牙/耳机零 EQ 染色 · 支持双耳空间虚拟环绕')
+                : '外放与耳机独立记忆，切换设备自动同步'));
     }
     if ($('swDolbyOn')) {
       $('swDolbyOn').disabled = !dbAvail;
       $('swDolbyOn').checked = dbAvail && !!db.dsOn;
+    }
+    if ($('dolbyHpQuickWrap')) {
+      $('dolbyHpQuickWrap').classList.toggle('dimmed', !dbAvail);
     }
     if ($('dolbyBody')) {
       $('dolbyBody').classList.toggle('dimmed', !dbAvail || !db.dsOn);
     }
     if ($('segDolbyProfile')) setSeg('segDolbyProfile', String(db.profile != null ? db.profile : 0));
     if ($('segDolbyIeq')) setSeg('segDolbyIeq', String(db.ieqPreset != null ? db.ieqPreset : 0));
+    if ($('segDolbyHpPreset')) {
+      var hpAct = !db.dsOn ? 'hp_direct'
+        : ((db.profile === 1 && db.hvEnabled && db.deEnabled) ? 'hp_cinema'
+        : ((db.profile === 2 && db.hvEnabled && db.ieqPreset === 0 && !db.beEnabled) ? 'hp_spatial' : ''));
+      setSeg('segDolbyHpPreset', hpAct);
+    }
     function syncDolbyCtrl(swId, slId, valId, ctrlId, on, amt) {
       var sw = $(swId), sl = $(slId), vl = $(valId), ct = $(ctrlId);
       if (sw) sw.checked = !!on;
@@ -2557,12 +2614,13 @@
     syncDolbyCtrl('swDolbyVl', 'slDolbyVl', 'valDolbyVl', 'ctrlDolbyVl', db.vlEnabled, db.vlAmount);
     syncDolbyCtrl('swDolbyRr', 'slDolbyRr', 'valDolbyRr', 'ctrlDolbyRr', db.rrEnabled, db.rrAmount);
     if ($('swDolbySv')) $('swDolbySv').checked = !!db.svEnabled;
+    if ($('swDolbyHv')) $('swDolbyHv').checked = !!db.hvEnabled;
     if ($('swDolbyBe')) $('swDolbyBe').checked = !!db.beEnabled;
 
     if ($('stDolby')) {
       $('stDolby').textContent = !dbAvail ? '未连接'
         : ((db.dsOn ? '开 · ' : '关 · ') + (dbProfNames[db.profile] || db.profileName || ('#' + db.profile))
-           + (blInfo.daxEnhanced ? ' (增强)' : ''));
+           + (isHpScene && db.hvEnabled ? ' (空间)' : (blInfo.daxEnhanced ? ' (增强)' : '')));
     }
     if ($('stBaseline')) {
       var sdkTxt = blInfo.sdk ? (' (SDK ' + blInfo.sdk + ')') : '';
@@ -2570,8 +2628,22 @@
         ? ('A14 原厂匹配' + sdkTxt)
         : (blInfo.status === 'ok_sdk_diff' ? ('原厂指纹匹配' + sdkTxt)
         : (blInfo.status === 'compat' ? ('DAX3 兼容挂载' + sdkTxt)
+        : (blInfo.status === 'non_xaga' ? ('保留原机配置' + sdkTxt)
         : (blInfo.status === 'changed' ? ('格式不兼容' + sdkTxt)
-        : (blInfo.status === 'missing' ? '无杜比配置' : '未知'))));
+        : (blInfo.status === 'missing' ? '无杜比配置' : '未知')))));
+    }
+    if ($('stDevice')) {
+      var devLabel = blInfo.device || 'unknown';
+      $('stDevice').textContent = blInfo.isXaga === false
+        ? (devLabel + '（非 xaga · 通用兼容模式）')
+        : (devLabel + '（xaga 原生精准适配）');
+    }
+    if ($('stBtCodec')) {
+      var btDiag = btCodecName
+        ? (btCodecName + (btSrKhz ? (' · ' + btSrKhz + 'kHz') : '') + (bt.bits ? ('/' + bt.bits + 'bit') : '') + (bt.bitrateKbps > 0 ? (' · ' + bt.bitrateKbps + 'kbps') : ''))
+        : '未连接蓝牙音频';
+      btDiag += bt.lhdcModActive ? ' · lhdcv5-xaga 已挂载' : ' · 原厂蓝牙通路';
+      $('stBtCodec').textContent = btDiag;
     }
 
     var pa = st.pa || {};
@@ -2662,6 +2734,174 @@
   }
 
   /* ========================================================= 事件绑定 */
+  function renderBtCodecModal(forceRebuild) {
+    var bt = state.lastBtCodec || {};
+    var caps = Array.isArray(bt.selectable) ? bt.selectable : [];
+    var curType = bt.codecType != null ? Number(bt.codecType) : -1;
+    var curSrMask = Number(bt.sampleRateMask || 0);
+    var curBitsMask = Number(bt.bitsMask || 0);
+    var curS1 = Number(bt.codecSpecific1 || 0);
+    var curCap = null;
+    for (var i = 0; i < caps.length; i++) {
+      if (Number(caps[i].type) === curType) { curCap = caps[i]; break; }
+    }
+    if ($('btModalSummary')) {
+      var srTxt = bt.sampleRate ? ((bt.sampleRate % 1000 === 0 ? bt.sampleRate / 1000 : (bt.sampleRate / 1000).toFixed(1)) + ' kHz') : '—';
+      var qTag = bt.qualityMode ? (' (' + bt.qualityMode + ')') : '';
+      var sum = (bt.codec || '未连接') + ' · ' + srTxt + (bt.bits ? (' / ' + bt.bits + ' bit') : '')
+        + (bt.bitrateKbps > 0 ? (' · ' + bt.bitrateKbps + ' kbps' + qTag) : qTag)
+        + (bt.lhdcModActive ? ' · lhdcv5-xaga 已挂载' : '');
+      $('btModalSummary').textContent = sum;
+    }
+    if ($('btModalHint')) {
+      var hintEl = $('btModalHint');
+      var curMaxSr = 0;
+      if (curCap) {
+        var sm = Number(curCap.srMask || 0);
+        curMaxSr = (sm & 0x20) ? 192000 : ((sm & 0x10) ? 176400 : ((sm & 0x08) ? 96000 : ((sm & 0x04) ? 88200 : ((sm & 0x02) ? 48000 : ((sm & 0x01) ? 44100 : 0)))));
+      }
+      if (bt.localMaxSr > 0 && curMaxSr > 0 && bt.localMaxSr > curMaxSr) {
+        hintEl.textContent = '手机端已解锁至 ' + (bt.localMaxSr / 1000) + ' kHz，但当前耳机仅宣告最高 ' + (curMaxSr / 1000) + ' kHz；如需更高规格，请在耳机配套 App 中开启「高音质 / Hi-Res」并重连。';
+        hintEl.classList.remove('hidden');
+      } else {
+        hintEl.classList.add('hidden');
+      }
+    }
+    var modalSig = [
+      curType, curSrMask, curBitsMask, curS1, bt.qualityMode || '',
+      caps.map(function (c) { return c.type + ':' + c.srMask + ':' + c.bitsMask; }).join(',')
+    ].join('|');
+    if (!forceRebuild && state.lastBtModalSig === modalSig) return;
+    state.lastBtModalSig = modalSig;
+
+    function markSegActive(container, activeBtn) {
+      if (!container) return;
+      var btns = container.querySelectorAll('.seg');
+      for (var k = 0; k < btns.length; k++) btns[k].classList.toggle('active', btns[k] === activeBtn);
+    }
+
+    var segCodec = $('segBtCodec');
+    if (segCodec) {
+      segCodec.innerHTML = '';
+      caps.forEach(function (c) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'seg' + (Number(c.type) === curType ? ' active' : '');
+        btn.textContent = c.name;
+        btn.addEventListener('click', function () {
+          markSegActive(segCodec, btn);
+          applyBtCodec(String(c.type) + ' 0 0', '正在切换编码协议：' + c.name);
+        });
+        segCodec.appendChild(btn);
+      });
+    }
+    var srOpts = [
+      { mask: 0x01, label: '44.1k' },
+      { mask: 0x02, label: '48k' },
+      { mask: 0x04, label: '88.2k' },
+      { mask: 0x08, label: '96k' },
+      { mask: 0x10, label: '176.4k' },
+      { mask: 0x20, label: '192k' }
+    ];
+    var segSr = $('segBtSr');
+    if (segSr) {
+      segSr.innerHTML = '';
+      var availSr = curCap ? Number(curCap.srMask || 0) : curSrMask;
+      srOpts.forEach(function (o) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        var ok = (availSr & o.mask) !== 0;
+        btn.className = 'seg' + ((curSrMask & o.mask) !== 0 ? ' active' : '');
+        btn.disabled = !ok;
+        btn.textContent = o.label;
+        btn.addEventListener('click', function () {
+          markSegActive(segSr, btn);
+          applyBtCodec(String(curType) + ' ' + o.mask + ' ' + curBitsMask, '采样率已切至 ' + o.label + 'Hz');
+        });
+        segSr.appendChild(btn);
+      });
+    }
+    var btOpts = [
+      { mask: 0x01, label: '16 bit' },
+      { mask: 0x02, label: '24 bit' },
+      { mask: 0x04, label: '32 bit' }
+    ];
+    var segBits = $('segBtBits');
+    if (segBits) {
+      segBits.innerHTML = '';
+      var availBits = curCap ? Number(curCap.bitsMask || 0) : curBitsMask;
+      btOpts.forEach(function (o) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        var ok = (availBits & o.mask) !== 0;
+        btn.className = 'seg' + ((curBitsMask & o.mask) !== 0 ? ' active' : '');
+        btn.disabled = !ok;
+        btn.textContent = o.label;
+        btn.addEventListener('click', function () {
+          markSegActive(segBits, btn);
+          applyBtCodec(String(curType) + ' ' + curSrMask + ' ' + o.mask, '位深已切至 ' + o.label);
+        });
+        segBits.appendChild(btn);
+      });
+    }
+    var qBlock = $('btQualityBlock');
+    var segQ = $('segBtQuality');
+    var isLhdc = (curType === 12 || curType === 10 || curType === 9);
+    var isLdac = (curType === 4);
+    if (qBlock && segQ) {
+      if (isLhdc || isLdac) {
+        qBlock.classList.remove('hidden');
+        segQ.innerHTML = '';
+        var qOpts = isLhdc ? [
+          { s1: 32772, label: '自适应 ABR' },
+          { s1: 32771, label: '900k 音质' },
+          { s1: 32770, label: '500k 均衡' },
+          { s1: 32769, label: '400k 稳定' },
+          { s1: 32768, label: '256k 低延迟' }
+        ] : [
+          { s1: 1003, label: '自适应 ABR' },
+          { s1: 1000, label: '990k 音质' },
+          { s1: 1001, label: '660k 均衡' },
+          { s1: 1002, label: '330k 稳定' }
+        ];
+        if ($('btQualityHint')) {
+          $('btQualityHint').textContent = isLhdc
+            ? 'ABR 遇干扰会自动降档；锁 500k/900k 可防掉至 256k'
+            : 'ABR 会随信号自动调整；锁 990k/660k 可保稳定高码率';
+        }
+        qOpts.forEach(function (o) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          var isAct = (curS1 === o.s1) || (curS1 === 0 && (o.s1 === 32772 || o.s1 === 1003) && /ABR/i.test(bt.qualityMode || ''));
+          btn.className = 'seg' + (isAct ? ' active' : '');
+          btn.textContent = o.label;
+          btn.addEventListener('click', function () {
+            markSegActive(segQ, btn);
+            applyBtCodec(String(curType) + ' ' + curSrMask + ' ' + curBitsMask + ' ' + o.s1, '码率模式已切至 ' + o.label);
+          });
+          segQ.appendChild(btn);
+        });
+      } else {
+        qBlock.classList.add('hidden');
+      }
+    }
+  }
+
+  async function applyBtCodec(argStr, toastMsg) {
+    state.holdPollUntil = Date.now() + 2600;
+    state.lastBtModalSig = '';
+    var res = await spkeq('btcodec ' + argStr);
+    var out = (res && typeof res === 'object') ? (res.stdout || res.stderr || '') : String(res || '');
+    if (out.indexOf('OK_BTCODEC') >= 0) {
+      showToast(toastMsg || '蓝牙编码已更新');
+    } else {
+      showToast('切换失败：' + ((out || '耳机拒绝该配置').slice(0, 48)), 'err');
+    }
+    setTimeout(function () { refresh(false); }, 650);
+    setTimeout(function () { refresh(false); }, 1600);
+    setTimeout(function () { refresh(false); }, 2800);
+  }
+
   function bindEvents() {
     $('btnTheme').addEventListener('click', function () {
       document.documentElement.classList.add('theme-anim');
@@ -3120,14 +3360,48 @@
     bindDolbySlider('swDolbyDe', 'slDolbyDe', 'valDolbyDe', 'ctrlDolbyDe', 'de_on', 'de_amt', '对白增强');
     bindDolbySlider('swDolbyVl', 'slDolbyVl', 'valDolbyVl', 'ctrlDolbyVl', 'vl_on', 'vl_amt', '音量均衡');
     bindDolbySlider('swDolbyRr', 'slDolbyRr', 'valDolbyRr', 'ctrlDolbyRr', 'rr_on', 'rr_amt', '混响抑制');
+    if ($('btnDismissDevWarn')) {
+      $('btnDismissDevWarn').addEventListener('click', function () {
+        try { sessionStorage.setItem('spkeq_dev_warn_dismissed', '1'); } catch (_) {}
+        if ($('deviceWarn')) $('deviceWarn').classList.add('hidden');
+      });
+    }
+    if ($('segDolbyHpPreset')) {
+      bindSeg('segDolbyHpPreset', function (v) {
+        var names = { hp_direct: '纯净直出（已关闭耳机杜比）', hp_spatial: '透明空间音频（零 EQ 染色 + 双耳虚拟环绕）', hp_cinema: '影院沉浸（空间环绕 + 对白与稳压）' };
+        setDolby('scene_preset', v, '已应用：' + (names[v] || v));
+      });
+    }
     if ($('swDolbySv')) {
       $('swDolbySv').addEventListener('change', function () {
         setDolby('sv_on', this.checked ? '1' : '0', this.checked ? '扬声器虚拟环绕已开启' : '扬声器虚拟环绕已关闭');
       });
     }
+    if ($('swDolbyHv')) {
+      $('swDolbyHv').addEventListener('change', function () {
+        setDolby('hv_on', this.checked ? '1' : '0', this.checked ? '耳机空间虚拟环绕已开启' : '耳机空间虚拟环绕已关闭');
+      });
+    }
     if ($('swDolbyBe')) {
       $('swDolbyBe').addEventListener('change', function () {
         setDolby('be_on', this.checked ? '1' : '0', this.checked ? '杜比低音增强已开启' : '杜比低音增强已关闭');
+      });
+    }
+    if ($('btCodecPill')) {
+      $('btCodecPill').addEventListener('click', function () {
+        renderBtCodecModal(true);
+        if ($('btCodecModal')) $('btCodecModal').classList.remove('hidden');
+      });
+    }
+    if ($('btnBtCodecBest')) {
+      $('btnBtCodecBest').addEventListener('click', function () {
+        applyBtCodec('best', '已拉满当前耳机最高编码规格');
+      });
+    }
+    if ($('swDolbySceneAuto')) {
+      $('swDolbySceneAuto').addEventListener('change', function () {
+        setParam('dolby_scene_auto', this.checked ? '1' : '0',
+          this.checked ? '已开启外放 / 耳机杜比双场景独立记忆' : '已关闭杜比双场景自动切换');
       });
     }
     $('swAllDev').addEventListener('change', async function () {

@@ -1885,6 +1885,52 @@ body.modal-open { overflow: hidden; }
 [data-theme="light"] .baseline-warn strong {
   color: #b4690e;
 }
+.device-warn {
+  margin-bottom: 12px;
+  padding: 10px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--sage-line);
+  background: var(--sage-soft);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.dw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.device-warn strong {
+  font-size: 12.5px;
+  color: var(--sage);
+}
+.dw-close {
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.dolby-scene-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+}
+.dolby-scene-pill.hp {
+  background: var(--sage-soft);
+  color: var(--sage);
+  border-color: var(--sage-line);
+}
 .dolby-head {
   display: flex;
   align-items: center;
@@ -1992,6 +2038,69 @@ body.modal-open { overflow: hidden; }
 .dolby-mini-sw .opt-desc {
   font-size: 10.5px;
   margin-top: 1px;
+}
+.bt-codec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  background: var(--surface-2);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform .12s ease, opacity .15s ease;
+}
+.bt-codec-pill:active {
+  transform: scale(0.96);
+}
+.bt-codec-pill.hires {
+  background: rgba(217, 155, 38, 0.14);
+  color: #b57a0d;
+  border-color: rgba(217, 155, 38, 0.35);
+}
+[data-theme="dark"] .bt-codec-pill.hires {
+  background: rgba(245, 190, 79, 0.16);
+  color: #f3c86c;
+  border-color: rgba(245, 190, 79, 0.35);
+}
+.bt-modal-summary {
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.bt-modal-hint {
+  margin-top: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(217, 155, 38, 0.12);
+  border: 1px solid rgba(217, 155, 38, 0.3);
+  color: #9e6808;
+  font-size: 11px;
+  line-height: 1.45;
+}
+[data-theme="dark"] .bt-modal-hint {
+  background: rgba(245, 190, 79, 0.12);
+  color: #f3c86c;
+}
+.bt-seg-wrap {
+  flex-wrap: wrap;
+}
+.bt-seg-wrap .seg {
+  flex: 1 1 auto;
+  min-width: 64px;
+}
+.bt-seg-wrap .seg:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
 }
 @media (max-width: 400px) {
   .topbar { gap: 6px; }

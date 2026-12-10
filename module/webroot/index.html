@@ -16,7 +16,7 @@
       <div class="brand-row">
         <span class="dot" id="statusDot"></span>
         <h1>Note 11T Pro 音效</h1>
-        <span class="pill-ver" id="verTag">xaga v1.1</span>
+        <span class="pill-ver" id="verTag">xaga v1.2</span>
       </div>
       <div class="status-sub" id="statusSub">正在连接模块…</div>
     </div>
@@ -34,6 +34,14 @@
   <div id="baselineWarn" class="baseline-warn hidden" role="alert">
     <strong id="baselineWarnTitle">检测到原厂杜比基线变动</strong>
     <span id="baselineWarnDesc">当前系统 /vendor/etc/dolby/dax-default.xml 与 Android 14 基线指纹不一致，已自动跳过底层增强挂载，建议复核原厂曲线后再启用。</span>
+  </div>
+
+  <div id="deviceWarn" class="device-warn hidden" role="status">
+    <div class="dw-head">
+      <strong id="deviceWarnTitle">当前设备非 xaga（通用兼容模式）</strong>
+      <button type="button" id="btnDismissDevWarn" class="dw-close" aria-label="收起提示">×</button>
+    </div>
+    <span id="deviceWarnDesc">内置扬声器声学曲线按 Redmi Note 11T Pro (xaga) 腔体实测定制，音效不一定适配当前机型；自研 1.5 ms 引擎、自定义 PEQ 与杜比总控均正常可用。</span>
   </div>
 
   <!-- 核心：MOONDROP 风格全频声学曲线与调音台（20Hz - 20kHz） -->
@@ -386,8 +394,10 @@
         <div class="dolby-title-row">
           <h2>杜比全景声总控</h2>
           <span class="dolby-pill" id="dolbyPill">探测中</span>
+          <span class="dolby-scene-pill" id="dolbyScenePill">外放场景</span>
+          <button type="button" class="bt-codec-pill hidden" id="btCodecPill" title="点击切换蓝牙编码协议、采样率与位深"></button>
         </div>
-        <div class="dolby-sub" id="dolbySub">实时联动原厂 DAX3 引擎 · 仅优化外放，蓝牙/耳机保持原厂</div>
+        <div class="dolby-sub" id="dolbySub">实时联动原厂 DAX3 引擎 · 外放与蓝牙/有线耳机独立记忆</div>
       </div>
       <div class="dolby-head-right">
         <button type="button" id="btnDolbyReset" class="text-btn" title="重置当前情景的杜比参数">重置</button>
@@ -395,7 +405,19 @@
       </div>
     </div>
 
-    <div id="dolbyBody" class="dolby-body">
+    <div class="block-item v3-divider" id="dolbyHpQuickWrap" style="margin-top:10px;padding-top:12px">
+      <div class="bi-head">
+        <span class="bi-name">蓝牙 / 耳机快捷方案（零 EQ 染色）</span>
+        <span class="bi-hint">普通蓝牙耳机也可开启手机端杜比空间环绕</span>
+      </div>
+      <div class="seg-bar" id="segDolbyHpPreset">
+        <button type="button" class="seg" data-val="hp_direct">纯净直出</button>
+        <button type="button" class="seg" data-val="hp_spatial">透明空间音频</button>
+        <button type="button" class="seg" data-val="hp_cinema">影院沉浸</button>
+      </div>
+    </div>
+
+    <div id="dolbyBody" class="dolby-body v3-divider" style="margin-top:12px;padding-top:12px">
       <div class="block-item">
         <div class="bi-head">
           <span class="bi-name">杜比情景模式</span>
@@ -462,9 +484,16 @@
         <label class="dolby-mini-sw">
           <div>
             <div class="opt-name">扬声器虚拟环绕</div>
-            <div class="opt-desc">扩展横向声场宽度</div>
+            <div class="opt-desc">扩展外放横向声场</div>
           </div>
           <input type="checkbox" id="swDolbySv" class="switch">
+        </label>
+        <label class="dolby-mini-sw">
+          <div>
+            <div class="opt-name">耳机空间虚拟环绕</div>
+            <div class="opt-desc">双耳 HRTF 空间声场</div>
+          </div>
+          <input type="checkbox" id="swDolbyHv" class="switch">
         </label>
         <label class="dolby-mini-sw">
           <div>
@@ -472,6 +501,13 @@
             <div class="opt-desc">增强虚拟谐波低频</div>
           </div>
           <input type="checkbox" id="swDolbyBe" class="switch">
+        </label>
+        <label class="dolby-mini-sw">
+          <div>
+            <div class="opt-name">双场景独立记忆</div>
+            <div class="opt-desc">外放与耳机自动切换</div>
+          </div>
+          <input type="checkbox" id="swDolbySceneAuto" class="switch">
         </label>
       </div>
 
@@ -538,6 +574,8 @@
         <div class="dg"><span>标定阻抗</span><strong id="stPaErr">—</strong></div>
         <div class="dg"><span>杜比状态</span><strong id="stDolby">—</strong></div>
         <div class="dg"><span>原厂基线</span><strong id="stBaseline">—</strong></div>
+        <div class="dg wide"><span>设备自检</span><strong id="stDevice">—</strong></div>
+        <div class="dg wide"><span>蓝牙高清链路</span><strong id="stBtCodec">—</strong></div>
       </div>
 
       <div class="io-btns" style="margin-top:12px">
@@ -550,7 +588,7 @@
     </div>
   </details>
 
-  <footer class="foot">Redmi Note 11T Pro (xaga) 音效 v1.1 · 杜比全功能联动 · 1012H + 1216 定制引擎</footer>
+  <footer class="foot">Redmi Note 11T Pro (xaga) 音效 v1.2 · 杜比外放/耳机双场景联动 · 1012H + 1216 定制引擎</footer>
 </div>
 
 <!-- 浮层：水月雨风格滤波器类型选择菜单 -->
@@ -646,6 +684,57 @@
         </select>
         <button type="button" id="btnSaveAppRule" class="btn primary">保存</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗 3：蓝牙音频编码协议 / 采样率 / 位深调节抽屉 -->
+<div id="btCodecModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="btCodecModalTitle">
+  <div class="modal-backdrop" data-close="btCodecModal"></div>
+  <div class="modal-sheet">
+    <div class="modal-head">
+      <h3 id="btCodecModalTitle">蓝牙高清编码设置</h3>
+      <button type="button" class="modal-close" data-close="btCodecModal" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="bt-modal-summary" id="btModalSummary">正在读取蓝牙链路…</div>
+      <div class="bt-modal-hint hidden" id="btModalHint"></div>
+
+      <div class="block-item" style="margin-top:10px">
+        <div class="bi-head">
+          <span class="bi-name">音频编码协议</span>
+          <span class="bi-hint">仅显示当前耳机支持的协议</span>
+        </div>
+        <div class="seg-bar bt-seg-wrap" id="segBtCodec"></div>
+      </div>
+
+      <div class="block-item v3-divider" style="margin-top:12px;padding-top:12px">
+        <div class="bi-head">
+          <span class="bi-name">采样率</span>
+          <span class="bi-hint">灰显档位表示当前耳机未开放</span>
+        </div>
+        <div class="seg-bar bt-seg-wrap" id="segBtSr"></div>
+      </div>
+
+      <div class="block-item v3-divider" style="margin-top:12px;padding-top:12px">
+        <div class="bi-head">
+          <span class="bi-name">位深</span>
+          <span class="bi-hint">优先 24 bit 可保留更高动态</span>
+        </div>
+        <div class="seg-bar bt-seg-wrap" id="segBtBits"></div>
+      </div>
+
+      <div class="block-item v3-divider hidden" id="btQualityBlock" style="margin-top:12px;padding-top:12px">
+        <div class="bi-head">
+          <span class="bi-name">码率 / 质量模式</span>
+          <span class="bi-hint" id="btQualityHint">ABR 会随信号自动升降，锁定高码率可防降档</span>
+        </div>
+        <div class="seg-bar bt-seg-wrap" id="segBtQuality"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" id="btnBtCodecBest" class="btn">拉满耳机最高规格</button>
+      <button type="button" class="btn primary" data-close="btCodecModal">完成</button>
     </div>
   </div>
 </div>

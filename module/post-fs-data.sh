@@ -42,10 +42,17 @@ if [ ! -f "$SO_SRC" ]; then
   exit 0
 fi
 
-# 0) 杜比 dax-default.xml 基线自检（兼容官改/移植/类原生 ROM：匹配 A14 指纹或合法 DAX3 v3 结构均放行挂载）
+# 0) 机型自检 + 杜比 dax-default.xml 基线自检（xaga 家族匹配指纹或 DAX3 v3 均放行；非 xaga 不盲套 xaga 扬声器曲线）
 umount -l "$DAX_ORIG" 2>/dev/null || true
 SDK_VER="$(getprop ro.build.version.sdk 2>/dev/null | tr -dc '0-9')"
 [ -n "$SDK_VER" ] || SDK_VER="0"
+DEV_CODENAME="$(getprop ro.product.device 2>/dev/null | tr 'A-Z' 'a-z' | tr -dc 'a-z0-9_-')"
+[ -n "$DEV_CODENAME" ] || DEV_CODENAME="$(getprop ro.product.vendor.device 2>/dev/null | tr 'A-Z' 'a-z' | tr -dc 'a-z0-9_-')"
+[ -n "$DEV_CODENAME" ] || DEV_CODENAME="unknown"
+IS_XAGA=0
+case "$DEV_CODENAME" in
+  xaga|xagapro|xagain) IS_XAGA=1 ;;
+esac
 DAX_SHA=""
 BASELINE_STATUS="missing"
 if [ -f "$DAX_ORIG" ]; then
@@ -56,6 +63,8 @@ if [ -f "$DAX_ORIG" ]; then
     else
       BASELINE_STATUS="ok_sdk_diff"
     fi
+  elif [ "$IS_XAGA" -ne 1 ]; then
+    BASELINE_STATUS="non_xaga"
   elif grep -q '<device_data' "$DAX_ORIG" 2>/dev/null && grep -Eq 'format_version[^>]*major="3"' "$DAX_ORIG" 2>/dev/null; then
     BASELINE_STATUS="compat"
   else
@@ -77,12 +86,14 @@ baseline_sdk=$SDK_VER
 baseline_sha256=$DAX_SHA
 expected_sha256=$DAX_EXPECTED_SHA
 dax_enhanced=$DAX_MOUNTED
+device_codename=$DEV_CODENAME
+is_xaga=$IS_XAGA
 EOF
   chmod 644 "$BASELINE_CONF.tmp" 2>/dev/null
   mv -f "$BASELINE_CONF.tmp" "$BASELINE_CONF" 2>/dev/null
 }
 write_baseline_conf
-log "BASELINE: status=$BASELINE_STATUS sdk=$SDK_VER sha=${DAX_SHA:-none} dax_enhance_cfg=$DAX_ENH_ENABLED"
+log "BASELINE: dev=$DEV_CODENAME is_xaga=$IS_XAGA status=$BASELINE_STATUS sdk=$SDK_VER sha=${DAX_SHA:-none} dax_enhance_cfg=$DAX_ENH_ENABLED"
 
 if [ ! -f "$XML_ORIG" ] || [ ! -d "$FX_DIR" ]; then
   log "SKIP: missing $XML_ORIG or $FX_DIR"

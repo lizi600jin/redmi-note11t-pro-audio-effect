@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # ==============================================================================
-# spkeq —— Redmi Note 11T Pro (xaga) 扬声器音效 v1.1 统一控制接口（供 WebUI / action.sh / 终端调用）
+# spkeq —— Redmi Note 11T Pro (xaga) 扬声器音效 v1.2 统一控制接口（供 WebUI / action.sh / 终端调用）
 # ==============================================================================
 MODDIR="${0%/*}"
 case "$MODDIR" in
@@ -33,7 +33,7 @@ eq_pids() {
 
 write_default_engine_conf() {
   cat > "$EC" <<'EOF'
-# Redmi Note 11T Pro (xaga) 扬声器音效 v1.1 引擎配置（修改后实时无爆音生效）
+# Redmi Note 11T Pro (xaga) 扬声器音效 v1.2 引擎配置（修改后实时无爆音生效）
 # 底层引擎: auto=原生1.5ms时域引擎优先(异常自动回退) | fft=兼容模式
 engine_mode=auto
 
@@ -85,6 +85,9 @@ notify_status=1
 
 # 无损挂载外放增强版 dax-default.xml（仅改扬声器，蓝牙/耳机原厂不动，重启生效）: 1=开 | 0=关
 dax_enhance=1
+
+# 外放 / 蓝牙与有线耳机杜比双场景独立记忆自动切换: 1=开 | 0=关
+dolby_scene_auto=1
 
 # 三频实时微调偏移（-6.0 .. +6.0 dB）
 bass_trim=0.0
@@ -465,7 +468,7 @@ set_kv() {
       is_valid_preset_val "$val" || { echo "ERR invalid preset"; return 1; } ;;
     drive)
       case "$val" in 0|1|2) ;; *) echo "ERR invalid drive"; return 1;; esac ;;
-    mbc|vol_adapt|asym|smooth_custom|app_auto|notify_status|dax_enhance)
+    mbc|vol_adapt|asym|smooth_custom|app_auto|notify_status|dax_enhance|dolby_scene_auto)
       case "$val" in 0|1) ;; *) echo "ERR invalid bool"; return 1;; esac ;;
     frame_ms)
       case "$val" in 10|20|40) ;; *) echo "ERR invalid frame_ms"; return 1;; esac ;;
@@ -561,7 +564,7 @@ case "$cmd" in
     dk="$1"
     dv="$2"
     case "$dk" in
-      on|de_on|vl_on|sv_on|be_on|rr_on)
+      on|de_on|vl_on|sv_on|hv_on|be_on|rr_on)
         case "$dv" in 0|1|true|false|on|off) ;; *) echo "ERR invalid bool"; exit 1 ;; esac ;;
       profile)
         case "$dv" in 0|1|2|3|8) ;; *) echo "ERR invalid profile"; exit 1 ;; esac ;;
@@ -569,6 +572,8 @@ case "$cmd" in
         case "$dv" in 0|1|2|3) ;; *) echo "ERR invalid ieq"; exit 1 ;; esac ;;
       de_amt|vl_amt|rr_amt)
         echo "$dv" | grep -Eq '^[0-9]+$' && [ "$dv" -ge 0 ] && [ "$dv" -le 10 ] || { echo "ERR range 0..10"; exit 1; } ;;
+      scene_preset)
+        case "$dv" in hp_direct|hp_spatial|hp_cinema) ;; *) echo "ERR invalid scene_preset"; exit 1 ;; esac ;;
       reset)
         ;;
       *)
@@ -673,6 +678,35 @@ case "$cmd" in
       echo "OK all_devices=0"
     fi
     ;;
+  btcodec)
+    [ -f "$MODDIR/spk-eq.dex" ] || { echo "ERR missing dex"; exit 1; }
+    if [ "$1" = "best" ]; then
+      bt_args="best"
+    else
+      t="$1"; sr="${2:-0}"; bt="${3:-0}"; s1="${4:-}"
+      case "$t" in ''|*[!0-9-]*) echo "ERR invalid codec type"; exit 1 ;; esac
+      case "$sr" in ''|*[!0-9]*) echo "ERR invalid sample rate mask"; exit 1 ;; esac
+      case "$bt" in ''|*[!0-9]*) echo "ERR invalid bits mask"; exit 1 ;; esac
+      if [ -n "$s1" ]; then
+        case "$s1" in *[!0-9-]*) echo "ERR invalid quality mode"; exit 1 ;; esac
+        bt_args="$t $sr $bt $s1"
+      else
+        bt_args="$t $sr $bt"
+      fi
+    fi
+    bt_dex="/data/local/tmp/xaga_spkeq_bt.dex"
+    if [ ! -f "$bt_dex" ] || [ "$MODDIR/spk-eq.dex" -nt "$bt_dex" ]; then
+      cp -f "$MODDIR/spk-eq.dex" "$bt_dex" && chmod 644 "$bt_dex"
+    fi
+    out=$(su 1000 -c "CLASSPATH=$bt_dex /system/bin/app_process /system/bin DynEqService --set-bt-codec $bt_args" 2>&1)
+    rc=$?
+    sleep 0.4
+    : > "$D/bt_refresh.flag"
+    chmod 666 "$D/bt_refresh.flag" 2>/dev/null
+    (sleep 1.1; : > "$D/bt_refresh.flag"; chmod 666 "$D/bt_refresh.flag" 2>/dev/null) >/dev/null 2>&1 &
+    echo "$out"
+    [ "$rc" -eq 0 ] || exit 1
+    ;;
   native-reset)
     rm -f "$D/native_disabled" "$D/native_boot_pending"
     echo "OK native fuse cleared (reboot to mount)"
@@ -698,14 +732,14 @@ case "$cmd" in
     : > "$MBC"
     printf 'auto\n' > "$LIM"
     start_service
-    echo "OK reset to xaga v1.1 defaults"
+    echo "OK reset to xaga v1.2 defaults"
     ;;
   logs)
     n="${1:-40}"
     [ -f "$LOG" ] && tail -n "$n" "$LOG" || echo "(no logs)"
     ;;
   *)
-    echo "spkeq xaga v1.1 — get | status | set K V | set-multi K=V... | preset NAME | slot-create/rename/save/delete | app-set/del | apps | apps-refresh | toggle | master on|off | all-devices 0|1 | pa-reset | native-reset | restart | reset | logs [N]"
+    echo "spkeq xaga v1.2 — get | status | set K V | set-multi K=V... | preset NAME | dolby K [V] | slot-create/rename/save/delete | app-set/del | apps | apps-refresh | toggle | master on|off | all-devices 0|1 | pa-reset | native-reset | restart | reset | logs [N]"
     exit 1
     ;;
 esac

@@ -32,7 +32,7 @@ import java.util.*;
  */
 public class DynEqService {
 
-    static final String VERSION = "v1.1.0";
+    static final String VERSION = "v1.2.0";
     static final int SESSION = 0;
     static final int CHANNELS = 2;
     static final int MAX_CUSTOM_POINTS = 64;
@@ -49,6 +49,7 @@ public class DynEqService {
     static final String ENGINE_CONF = DIR + "/engine.conf";
     static final String BASELINE_CONF = DIR + "/baseline.conf";
     static final String DOLBY_CMD = DIR + "/dolby_cmd";
+    static final String DOLBY_SCENES_CONF = DIR + "/dolby_scenes.conf";
     static final String CONF = DIR + "/conf";
     static final String SLOTS_DIR = DIR + "/slots";
     static final String APP_RULES_CONF = DIR + "/app_rules.conf";
@@ -285,6 +286,7 @@ public class DynEqService {
         boolean appAuto = true;         // 应用专属音效自动切换总开关
         boolean notifyStatus = true;    // 通知栏实时状态常驻显示（音效/杜比/横竖屏角度）
         boolean daxEnhance = true;      // 是否无损挂载外放增强版 dax-default.xml（下次重启生效）
+        boolean dolbySceneAuto = true;  // 外放 / 蓝牙与有线耳机杜比双场景独立记忆自动切换
         float bassTrim = 0f;            // -6..+6 dB
         float midTrim = 0f;             // -6..+6 dB
         float trebleTrim = 0f;          // -6..+6 dB
@@ -325,6 +327,7 @@ public class DynEqService {
             d.appAuto = this.appAuto;
             d.notifyStatus = this.notifyStatus;
             d.daxEnhance = this.daxEnhance;
+            d.dolbySceneAuto = this.dolbySceneAuto;
             d.bassTrim = this.bassTrim;
             d.midTrim = this.midTrim;
             d.trebleTrim = this.trebleTrim;
@@ -505,6 +508,9 @@ public class DynEqService {
                             break;
                         case "dax_enhance":
                             c.daxEnhance = !v.equals("0") && !v.equalsIgnoreCase("false") && !v.equalsIgnoreCase("off");
+                            break;
+                        case "dolby_scene_auto":
+                            c.dolbySceneAuto = !v.equals("0") && !v.equalsIgnoreCase("false") && !v.equalsIgnoreCase("off");
                             break;
                         case "bass_trim":
                             c.bassTrim = clamp(Float.parseFloat(v), -6f, 6f);
@@ -2158,20 +2164,47 @@ public class DynEqService {
     }
 
     // -------------------------------------------------------------------------
-    // dax-default.xml 原厂基线状态读取
+    // dax-default.xml 原厂基线与机型自检状态读取
     // -------------------------------------------------------------------------
     static final class BaselineInfo {
         String status = "unknown";
         String sdk = "";
         String sha256 = "";
         boolean daxEnhanced = false;
+        String device = "";
+        boolean isXaga = true;
         long lastMtime = -1L;
+        boolean deviceProbed = false;
+
+        private static boolean checkIsXaga(String dev) {
+            if (dev == null) return false;
+            String d = dev.trim().toLowerCase(Locale.US);
+            return "xaga".equals(d) || "xagapro".equals(d) || "xagain".equals(d);
+        }
+
+        private void probeDeviceFallback() {
+            if (deviceProbed) return;
+            deviceProbed = true;
+            try {
+                Class<?> sp = Class.forName("android.os.SystemProperties");
+                Method mGet = sp.getMethod("get", String.class, String.class);
+                String d = (String) mGet.invoke(null, "ro.product.device", "");
+                if (d == null || d.trim().isEmpty()) {
+                    d = (String) mGet.invoke(null, "ro.product.vendor.device", "");
+                }
+                if (d != null && !d.trim().isEmpty()) {
+                    device = d.trim().toLowerCase(Locale.US);
+                    isXaga = checkIsXaga(device);
+                }
+            } catch (Throwable ignored) {}
+        }
 
         void refresh() {
             File f = new File(BASELINE_CONF);
             if (!f.exists()) {
                 status = "unknown";
                 daxEnhanced = false;
+                probeDeviceFallback();
                 return;
             }
             long mt = f.lastModified();
@@ -2179,6 +2212,7 @@ public class DynEqService {
             lastMtime = mt;
             String txt = readText(BASELINE_CONF);
             if (txt == null) return;
+            boolean hasIsXaga = false;
             for (String raw : txt.split("\n")) {
                 String line = raw.trim();
                 int eq = line.indexOf('=');
@@ -2193,14 +2227,83 @@ public class DynEqService {
                     case "baseline_sha256":
                     case "sha256": sha256 = v; break;
                     case "dax_enhanced": daxEnhanced = "1".equals(v) || "true".equalsIgnoreCase(v); break;
+                    case "device_codename": device = v; break;
+                    case "is_xaga": isXaga = "1".equals(v) || "true".equalsIgnoreCase(v); hasIsXaga = true; break;
                 }
+            }
+            if (device.isEmpty()) {
+                probeDeviceFallback();
+            } else if (!hasIsXaga) {
+                isXaga = checkIsXaga(device);
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // 杜比全景声 DAX3 实时控制器（直连系统 com.dolby.dax.DolbyAudioEffect，免重启实时生效）
+    // 杜比全景声 DAX3 实时控制器（直连系统 com.dolby.dax.DolbyAudioEffect，支持外放/耳机双场景自动切换）
     // -------------------------------------------------------------------------
+    static final class DolbyScene {
+        boolean on;
+        int profile;
+        int ieq;
+        boolean deOn;
+        int deAmt;
+        boolean vlOn;
+        int vlAmt;
+        boolean svOn;
+        boolean hvOn;
+        boolean beOn;
+        boolean rrOn;
+        int rrAmt;
+
+        static DolbyScene defaultHeadphone() {
+            // 蓝牙/有线耳机默认：零频响染色 + 透明杜比耳机空间虚拟环绕
+            DolbyScene s = new DolbyScene();
+            s.on = true;
+            s.profile = 2; // Music
+            s.ieq = 0;     // Off（零 EQ 染色）
+            s.deOn = false; s.deAmt = 0;
+            s.vlOn = false; s.vlAmt = 0;
+            s.svOn = false;
+            s.hvOn = true;  // 耳机空间虚拟环绕开
+            s.beOn = false;
+            s.rrOn = false; s.rrAmt = 0;
+            return s;
+        }
+
+        String encode() {
+            return (on ? "1" : "0") + "," + profile + "," + ieq + ","
+                    + (deOn ? "1" : "0") + "," + deAmt + ","
+                    + (vlOn ? "1" : "0") + "," + vlAmt + ","
+                    + (svOn ? "1" : "0") + "," + (hvOn ? "1" : "0") + ","
+                    + (beOn ? "1" : "0") + "," + (rrOn ? "1" : "0") + "," + rrAmt;
+        }
+
+        static DolbyScene decode(String line) {
+            if (line == null || line.trim().isEmpty()) return null;
+            String[] p = line.trim().split(",");
+            if (p.length < 12) return null;
+            try {
+                DolbyScene s = new DolbyScene();
+                s.on = "1".equals(p[0]);
+                s.profile = Integer.parseInt(p[1]);
+                s.ieq = clampInt(Integer.parseInt(p[2]), 0, 3);
+                s.deOn = "1".equals(p[3]);
+                s.deAmt = clampInt(Integer.parseInt(p[4]), 0, 10);
+                s.vlOn = "1".equals(p[5]);
+                s.vlAmt = clampInt(Integer.parseInt(p[6]), 0, 10);
+                s.svOn = "1".equals(p[7]);
+                s.hvOn = "1".equals(p[8]);
+                s.beOn = "1".equals(p[9]);
+                s.rrOn = "1".equals(p[10]);
+                s.rrAmt = clampInt(Integer.parseInt(p[11]), 0, 10);
+                return s;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
     static final class DolbyController {
         Object dax = null;
         boolean available = false;
@@ -2213,6 +2316,7 @@ public class DynEqService {
         boolean vlEnabled = false;
         int vlAmount = 0;
         boolean svEnabled = false;
+        boolean hvEnabled = false;
         boolean beEnabled = false;
         boolean rrEnabled = false;
         int rrAmount = 0;
@@ -2220,14 +2324,184 @@ public class DynEqService {
         long lastPollMs = 0L;
         long lastInitTryMs = 0L;
 
+        String activeScene = "speaker"; // speaker | headphone
+        boolean sceneInitialized = false;
+        DolbyScene speakerScene = null;
+        DolbyScene headphoneScene = null;
+
         Method mGetDsOn, mSetDsOn, mGetProfile, mSetProfile, mGetProfileName;
         Method mGetIeq, mSetIeq, mGetDeEn, mSetDeEn, mGetDeAmt, mSetDeAmt;
         Method mGetVlEn, mSetVlEn, mGetVlAmt, mSetVlAmt;
-        Method mGetSvEn, mSetSvEn, mGetBeEn, mSetBeEn;
+        Method mGetSvEn, mSetSvEn, mGetHvEn, mSetHvEn, mGetBeEn, mSetBeEn;
         Method mGetRrEn, mSetRrEn, mGetRrAmt, mSetRrAmt;
-        Method mGetDsVer, mResetProf, mRelease;
+        Method mGetDsVer, mResetProf, mRelease, mHasControl;
+
+        void loadScenes() {
+            String txt = readText(DOLBY_SCENES_CONF);
+            if (txt == null) return;
+            for (String raw : txt.split("\n")) {
+                String line = raw.trim();
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String k = line.substring(0, eq).trim();
+                DolbyScene sc = DolbyScene.decode(line.substring(eq + 1));
+                if (sc == null) continue;
+                if ("speaker".equals(k)) speakerScene = sc;
+                else if ("headphone".equals(k)) headphoneScene = sc;
+            }
+        }
+
+        void saveScenes() {
+            try {
+                StringBuilder sb = new StringBuilder();
+                if (speakerScene != null) sb.append("speaker=").append(speakerScene.encode()).append('\n');
+                if (headphoneScene != null) sb.append("headphone=").append(headphoneScene.encode()).append('\n');
+                File tmp = new File(DOLBY_SCENES_CONF + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                tmp.setReadable(true, false);
+                tmp.renameTo(new File(DOLBY_SCENES_CONF));
+            } catch (Throwable ignored) {}
+        }
+
+        DolbyScene captureCurrent() {
+            DolbyScene s = new DolbyScene();
+            s.on = dsOn;
+            s.profile = profile;
+            s.ieq = ieqPreset;
+            s.deOn = deEnabled; s.deAmt = deAmount;
+            s.vlOn = vlEnabled; s.vlAmt = vlAmount;
+            s.svOn = svEnabled; s.hvOn = hvEnabled;
+            s.beOn = beEnabled;
+            s.rrOn = rrEnabled; s.rrAmt = rrAmount;
+            return s;
+        }
+
+        void saveCurrentToActiveScene() {
+            if (!available) return;
+            DolbyScene cur = captureCurrent();
+            if ("headphone".equals(activeScene)) headphoneScene = cur;
+            else speakerScene = cur;
+            saveScenes();
+        }
+
+        boolean hasControl() {
+            if (dax == null) return false;
+            if (mHasControl == null) return true;
+            try {
+                return ((Boolean) mHasControl.invoke(dax)).booleanValue();
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        void ensureControl() {
+            ensureInit();
+            if (dax == null) return;
+            if (hasControl()) return;
+            log("DolbyAudioEffect 控制权已被系统抢占，重建实例恢复控制");
+            release();
+            lastInitTryMs = 0L;
+            ensureInit(0);
+            if (dax != null && !hasControl()) {
+                release();
+                lastInitTryMs = 0L;
+                ensureInit(10);
+            }
+        }
+
+        boolean applyScene(DolbyScene s) {
+            if (s == null) return false;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                if (attempt == 0) {
+                    ensureControl();
+                } else {
+                    release();
+                    lastInitTryMs = 0L;
+                    ensureInit(10);
+                }
+                if (dax == null) return false;
+                try {
+                    mSetDsOn.invoke(dax, s.on);
+                    if (s.on) {
+                        mSetProfile.invoke(dax, s.profile);
+                        mSetIeq.invoke(dax, clampInt(s.ieq, 0, 3));
+                        mSetDeEn.invoke(dax, s.deOn);
+                        if (s.deOn) mSetDeAmt.invoke(dax, clampInt(s.deAmt, 0, 10));
+                        mSetVlEn.invoke(dax, s.vlOn);
+                        if (s.vlOn) mSetVlAmt.invoke(dax, clampInt(s.vlAmt, 0, 10));
+                        mSetSvEn.invoke(dax, s.svOn);
+                        if (mSetHvEn != null) mSetHvEn.invoke(dax, s.hvOn);
+                        mSetBeEn.invoke(dax, s.beOn);
+                        if (mSetRrEn != null) {
+                            mSetRrEn.invoke(dax, s.rrOn);
+                            if (s.rrOn && mSetRrAmt != null) mSetRrAmt.invoke(dax, clampInt(s.rrAmt, 0, 10));
+                        }
+                    }
+                    poll(true);
+                    return true;
+                } catch (Throwable t) {
+                    Throwable c = t.getCause() != null ? t.getCause() : t;
+                    if (attempt == 0 && c instanceof UnsupportedOperationException) {
+                        log("DOLBY_SCENE 写入受阻，自动重建实例重试: " + c.getMessage());
+                        continue;
+                    }
+                    log("DOLBY_SCENE 应用失败: " + c.getClass().getSimpleName() + ": " + c.getMessage());
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        boolean syncRouteScene(boolean isSpeaker, String rName, boolean sceneAuto) {
+            String target = isSpeaker ? "speaker" : "headphone";
+            if (!sceneInitialized) {
+                loadScenes();
+                activeScene = target;
+                sceneInitialized = true;
+                if (available) {
+                    poll(true);
+                    if ("speaker".equals(target) && speakerScene == null) {
+                        speakerScene = captureCurrent();
+                        saveScenes();
+                    } else if ("headphone".equals(target) && headphoneScene == null) {
+                        headphoneScene = captureCurrent();
+                        saveScenes();
+                    }
+                }
+                return false;
+            }
+            if (target.equals(activeScene)) return false;
+            if (!sceneAuto || !available) {
+                activeScene = target;
+                return false;
+            }
+            // 先把切换前当前场景的最新状态存盘（包含用户在系统设置里的手动修改）
+            poll(true);
+            saveCurrentToActiveScene();
+            activeScene = target;
+            DolbyScene next = "headphone".equals(target) ? headphoneScene : speakerScene;
+            if (next == null && "headphone".equals(target)) {
+                next = DolbyScene.defaultHeadphone();
+                headphoneScene = next;
+                saveScenes();
+            }
+            if (next != null) {
+                boolean ok = applyScene(next);
+                log("DOLBY_SCENE 自动切换 -> " + target + " (" + rName + ") on=" + next.on
+                        + " prof=" + next.profile + " ieq=" + next.ieq + " hv=" + next.hvOn
+                        + " ok=" + ok);
+                return ok;
+            }
+            return false;
+        }
 
         void ensureInit() {
+            ensureInit(0);
+        }
+
+        void ensureInit(int priority) {
             if (dax != null) return;
             long now = System.currentTimeMillis();
             if (now - lastInitTryMs < 5000L) return;
@@ -2235,7 +2509,7 @@ public class DynEqService {
             try {
                 Class<?> cls = Class.forName("com.dolby.dax.DolbyAudioEffect");
                 Constructor<?> ctor = cls.getConstructor(int.class, int.class);
-                dax = ctor.newInstance(0, 0);
+                dax = ctor.newInstance(priority, 0);
                 mGetDsOn = cls.getMethod("getDsOn");
                 mSetDsOn = cls.getMethod("setDsOn", boolean.class);
                 mGetProfile = cls.getMethod("getProfile");
@@ -2253,6 +2527,10 @@ public class DynEqService {
                 mSetVlAmt = cls.getMethod("setVolumeLevelerAmount", int.class);
                 mGetSvEn = cls.getMethod("getSpeakerVirtualizerEnabled");
                 mSetSvEn = cls.getMethod("setSpeakerVirtualizerEnabled", boolean.class);
+                try {
+                    mGetHvEn = cls.getMethod("getHeadphoneVirtualizerEnabled");
+                    mSetHvEn = cls.getMethod("setHeadphoneVirtualizerEnabled", boolean.class);
+                } catch (Throwable ignored) {}
                 mGetBeEn = cls.getMethod("getBassEnhancerEnabled");
                 mSetBeEn = cls.getMethod("setBassEnhancerEnabled", boolean.class);
                 try {
@@ -2264,9 +2542,10 @@ public class DynEqService {
                 try { mGetDsVer = cls.getMethod("getDsVersion"); } catch (Throwable ignored) {}
                 try { mResetProf = cls.getMethod("resetProfileSpecificSettings", int.class); } catch (Throwable ignored) {}
                 try { mRelease = cls.getMethod("release"); } catch (Throwable ignored) {}
+                try { mHasControl = cls.getMethod("hasControl"); } catch (Throwable ignored) {}
                 available = true;
                 poll(true);
-                log("DolbyAudioEffect 已连接 (ver=" + version + ", on=" + dsOn + ", profile=" + profile + "/" + profileName + ")");
+                log("DolbyAudioEffect 已连接 (ver=" + version + ", on=" + dsOn + ", profile=" + profile + "/" + profileName + ", hv=" + hvEnabled + ")");
             } catch (Throwable t) {
                 dax = null;
                 available = false;
@@ -2290,6 +2569,7 @@ public class DynEqService {
             try {
                 boolean pOn = dsOn;
                 int pProf = profile;
+                boolean pHv = hvEnabled;
                 dsOn = ((Boolean) mGetDsOn.invoke(dax)).booleanValue();
                 profile = ((Integer) mGetProfile.invoke(dax)).intValue();
                 try {
@@ -2302,6 +2582,7 @@ public class DynEqService {
                 vlEnabled = ((Boolean) mGetVlEn.invoke(dax)).booleanValue();
                 vlAmount = ((Integer) mGetVlAmt.invoke(dax)).intValue();
                 svEnabled = ((Boolean) mGetSvEn.invoke(dax)).booleanValue();
+                if (mGetHvEn != null) hvEnabled = ((Boolean) mGetHvEn.invoke(dax)).booleanValue();
                 beEnabled = ((Boolean) mGetBeEn.invoke(dax)).booleanValue();
                 if (mGetRrEn != null) rrEnabled = ((Boolean) mGetRrEn.invoke(dax)).booleanValue();
                 if (mGetRrAmt != null) rrAmount = ((Integer) mGetRrAmt.invoke(dax)).intValue();
@@ -2310,7 +2591,7 @@ public class DynEqService {
                     if (v != null) version = String.valueOf(v);
                 }
                 available = true;
-                return (pOn != dsOn || pProf != profile);
+                return (pOn != dsOn || pProf != profile || pHv != hvEnabled);
             } catch (Throwable t) {
                 release();
                 return false;
@@ -2323,7 +2604,7 @@ public class DynEqService {
             String txt = readText(DOLBY_CMD);
             f.delete();
             if (txt == null || txt.trim().isEmpty()) return false;
-            ensureInit();
+            ensureControl();
             if (dax == null) return false;
             boolean changed = false;
             for (String raw : txt.split("\n")) {
@@ -2333,45 +2614,77 @@ public class DynEqService {
                 String k = line.substring(0, eq).trim().toLowerCase(Locale.US);
                 String v = line.substring(eq + 1).trim();
                 boolean bv = "1".equals(v) || "true".equalsIgnoreCase(v) || "on".equalsIgnoreCase(v);
-                try {
-                    switch (k) {
-                        case "on":
-                            mSetDsOn.invoke(dax, bv); changed = true; break;
-                        case "profile":
-                            mSetProfile.invoke(dax, Integer.parseInt(v)); changed = true; break;
-                        case "ieq":
-                            mSetIeq.invoke(dax, clampInt(Integer.parseInt(v), 0, 3)); changed = true; break;
-                        case "de_on":
-                            mSetDeEn.invoke(dax, bv); changed = true; break;
-                        case "de_amt":
-                            mSetDeAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; break;
-                        case "vl_on":
-                            mSetVlEn.invoke(dax, bv); changed = true; break;
-                        case "vl_amt":
-                            mSetVlAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; break;
-                        case "sv_on":
-                            mSetSvEn.invoke(dax, bv); changed = true; break;
-                        case "be_on":
-                            mSetBeEn.invoke(dax, bv); changed = true; break;
-                        case "rr_on":
-                            if (mSetRrEn != null) { mSetRrEn.invoke(dax, bv); changed = true; } break;
-                        case "rr_amt":
-                            if (mSetRrAmt != null) { mSetRrAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; } break;
-                        case "reset":
-                            if (mResetProf != null) {
-                                int pid = v.isEmpty() ? profile : Integer.parseInt(v);
-                                mResetProf.invoke(dax, pid);
-                                changed = true;
-                            }
-                            break;
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    if (attempt == 1) {
+                        release();
+                        lastInitTryMs = 0L;
+                        ensureInit(10);
+                        if (dax == null) break;
                     }
-                    log("DOLBY_SET " + k + "=" + v);
-                } catch (Throwable t) {
-                    Throwable c = t.getCause() != null ? t.getCause() : t;
-                    log("DOLBY_SET 失败 " + k + "=" + v + ": " + c.getClass().getSimpleName() + ": " + c.getMessage());
+                    try {
+                        switch (k) {
+                            case "on":
+                                mSetDsOn.invoke(dax, bv); changed = true; break;
+                            case "profile":
+                                mSetProfile.invoke(dax, Integer.parseInt(v)); changed = true; break;
+                            case "ieq":
+                                mSetIeq.invoke(dax, clampInt(Integer.parseInt(v), 0, 3)); changed = true; break;
+                            case "de_on":
+                                mSetDeEn.invoke(dax, bv); changed = true; break;
+                            case "de_amt":
+                                mSetDeAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; break;
+                            case "vl_on":
+                                mSetVlEn.invoke(dax, bv); changed = true; break;
+                            case "vl_amt":
+                                mSetVlAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; break;
+                            case "sv_on":
+                                mSetSvEn.invoke(dax, bv); changed = true; break;
+                            case "hv_on":
+                                if (mSetHvEn != null) { mSetHvEn.invoke(dax, bv); changed = true; } break;
+                            case "be_on":
+                                mSetBeEn.invoke(dax, bv); changed = true; break;
+                            case "rr_on":
+                                if (mSetRrEn != null) { mSetRrEn.invoke(dax, bv); changed = true; } break;
+                            case "rr_amt":
+                                if (mSetRrAmt != null) { mSetRrAmt.invoke(dax, clampInt(Integer.parseInt(v), 0, 10)); changed = true; } break;
+                            case "scene_preset": {
+                                DolbyScene sp = DolbyScene.defaultHeadphone();
+                                if ("hp_direct".equals(v)) {
+                                    sp.on = false;
+                                    sp.hvOn = false;
+                                } else if ("hp_cinema".equals(v)) {
+                                    sp.on = true; sp.profile = 1; sp.ieq = 0;
+                                    sp.hvOn = true; sp.deOn = true; sp.deAmt = 4;
+                                    sp.vlOn = true; sp.vlAmt = 3; sp.beOn = false;
+                                } // hp_spatial = defaultHeadphone()
+                                if (applyScene(sp)) changed = true;
+                                break;
+                            }
+                            case "reset":
+                                if (mResetProf != null) {
+                                    int pid = v.isEmpty() ? profile : Integer.parseInt(v);
+                                    mResetProf.invoke(dax, pid);
+                                    changed = true;
+                                }
+                                break;
+                        }
+                        log("DOLBY_SET " + k + "=" + v);
+                        break;
+                    } catch (Throwable t) {
+                        Throwable c = t.getCause() != null ? t.getCause() : t;
+                        if (attempt == 0 && c instanceof UnsupportedOperationException) {
+                            log("DOLBY_SET 写入受阻，自动重建实例重试 " + k + "=" + v);
+                            continue;
+                        }
+                        log("DOLBY_SET 失败 " + k + "=" + v + ": " + c.getClass().getSimpleName() + ": " + c.getMessage());
+                        break;
+                    }
                 }
             }
-            if (changed) poll(true);
+            if (changed) {
+                poll(true);
+                saveCurrentToActiveScene();
+            }
             return changed;
         }
     }
@@ -2880,8 +3193,441 @@ public class DynEqService {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // 蓝牙 A2DP 编解码器 & lhdcv5-xaga 协同状态探测（零音频侵入，5 秒节流）
+    // -------------------------------------------------------------------------
+    static final class BtCodecProbe {
+        static final class SelectableCodec {
+            int type;
+            String name;
+            int srMask;
+            int bitsMask;
+            int prio;
+        }
+
+        String codec = "";
+        int codecType = -1;
+        int sampleRate = 0;
+        int sampleRateMask = 0;
+        int bits = 0;
+        int bitsMask = 0;
+        int bitrateKbps = 0;
+        long codecSpecific1 = 0L;
+        String qualityMode = "";
+        int localMaxSr = 0;
+        boolean lhdcModActive = false;
+        long lastPollMs = 0L;
+        long fastPollUntilMs = 0L;
+        List<SelectableCodec> selectable = new ArrayList<>();
+
+        void checkLhdcMod() {
+            lhdcModActive = new File("/data/vendor/lhdcv5/shim.so").exists()
+                    || (new File("/data/adb/modules/lhdcv5-real").isDirectory()
+                        && !new File("/data/adb/modules/lhdcv5-real/disable").exists());
+        }
+
+        private static String extractBetween(String s, String prefix, String endChars) {
+            int idx = s.indexOf(prefix);
+            if (idx < 0) return "";
+            int st = idx + prefix.length();
+            int ed = st;
+            while (ed < s.length() && endChars.indexOf(s.charAt(ed)) < 0) ed++;
+            return s.substring(st, ed).trim();
+        }
+
+        private static int parseFirstInt(String s) {
+            if (s == null) return 0;
+            int n = 0;
+            boolean found = false;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c >= '0' && c <= '9') {
+                    n = n * 10 + (c - '0');
+                    found = true;
+                } else if (found) {
+                    break;
+                }
+            }
+            return found ? n : 0;
+        }
+
+        private static int parseHexOrInt(String s) {
+            if (s == null) return 0;
+            s = s.trim();
+            int lp = s.indexOf('(');
+            if (lp >= 0) s = s.substring(0, lp).trim();
+            try {
+                if (s.startsWith("0x") || s.startsWith("0X")) {
+                    return Integer.parseInt(s.substring(2), 16);
+                }
+                return Integer.parseInt(s);
+            } catch (Throwable ignored) {
+                return 0;
+            }
+        }
+
+        private static int maxSrFromMask(int mask) {
+            if ((mask & 0x20) != 0) return 192000;
+            if ((mask & 0x10) != 0) return 176400;
+            if ((mask & 0x08) != 0) return 96000;
+            if ((mask & 0x04) != 0) return 88200;
+            if ((mask & 0x02) != 0) return 48000;
+            if ((mask & 0x01) != 0) return 44100;
+            return 0;
+        }
+
+        private static List<SelectableCodec> parseCapsArray(String line, String key) {
+            List<SelectableCodec> out = new ArrayList<>();
+            int idx = line.indexOf(key);
+            if (idx < 0) return out;
+            int lb = line.indexOf('[', idx);
+            if (lb < 0) return out;
+            int rb = line.indexOf(']', lb);
+            if (rb < 0) return out;
+            String arr = line.substring(lb + 1, rb);
+            int pos = 0;
+            while (pos < arr.length()) {
+                int ob = arr.indexOf('{', pos);
+                if (ob < 0) break;
+                int cb = arr.indexOf('}', ob);
+                if (cb < 0) break;
+                String item = arr.substring(ob + 1, cb);
+                pos = cb + 1;
+                String cn = extractBetween(item, "codecName:", ",}");
+                String ctS = extractBetween(item, "mCodecType:", ",}");
+                String cpS = extractBetween(item, "mCodecPriority:", ",}");
+                String srS = extractBetween(item, "mSampleRate:", ",}");
+                String btS = extractBetween(item, "mBitsPerSample:", ",}");
+                if (cn.isEmpty() || ctS.isEmpty()) continue;
+                SelectableCodec sc = new SelectableCodec();
+                sc.name = cn;
+                sc.type = parseHexOrInt(ctS);
+                sc.prio = parseHexOrInt(cpS);
+                sc.srMask = parseHexOrInt(srS);
+                sc.bitsMask = parseHexOrInt(btS);
+                boolean dup = false;
+                for (SelectableCodec ex : out) {
+                    if (ex.type == sc.type) { dup = true; break; }
+                }
+                if (!dup) out.add(sc);
+            }
+            Collections.sort(out, (a, b) -> Integer.compare(b.prio, a.prio));
+            return out;
+        }
+
+        boolean poll(boolean isBt, boolean force) {
+            long now = System.currentTimeMillis();
+            File rf = new File("/data/adb/xaga-spk-eq/bt_refresh.flag");
+            if (rf.exists()) {
+                try { rf.delete(); } catch (Throwable ignored) {}
+                force = true;
+                fastPollUntilMs = now + 2800L;
+            }
+            if (!isBt) {
+                checkLhdcMod();
+                if (!codec.isEmpty() || sampleRate != 0 || bits != 0 || bitrateKbps != 0 || !selectable.isEmpty()) {
+                    codec = "";
+                    codecType = -1;
+                    sampleRate = 0;
+                    sampleRateMask = 0;
+                    bits = 0;
+                    bitsMask = 0;
+                    bitrateKbps = 0;
+                    codecSpecific1 = 0L;
+                    qualityMode = "";
+                    localMaxSr = 0;
+                    selectable = new ArrayList<>();
+                    lastPollMs = now;
+                    return true;
+                }
+                return false;
+            }
+            long interval = (now < fastPollUntilMs) ? 450L : 2000L;
+            if (!force && now - lastPollMs < interval) return false;
+            lastPollMs = now;
+            checkLhdcMod();
+
+            String pCodec = codec;
+            int pType = codecType;
+            int pSr = sampleRate;
+            int pBits = bits;
+            int pBr = bitrateKbps;
+            long pS1 = codecSpecific1;
+            String pQm = qualityMode;
+            int pSelSz = selectable.size();
+
+            String nCodec = "";
+            int nType = -1;
+            int nSr = 0;
+            int nSrMask = 0;
+            int nBits = 0;
+            int nBitsMask = 0;
+            int nBr = 0;
+            long nS1 = 0L;
+            String nQm = "";
+            boolean sectionValid = false;
+            List<SelectableCodec> nSel = new ArrayList<>();
+            List<SelectableCodec> nLoc = new ArrayList<>();
+            Process proc = null;
+            try {
+                proc = new ProcessBuilder("dumpsys", "bluetooth_manager").redirectErrorStream(true).start();
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.contains("mCodecConfig:") && line.contains("codecName:") && !line.contains("0x0(NONE)")) {
+                            String cn = extractBetween(line, "codecName:", ",}");
+                            String ctS = extractBetween(line, "mCodecType:", ",}");
+                            String srParen = extractBetween(line, "mSampleRate:", ",}");
+                            String btParen = extractBetween(line, "mBitsPerSample:", ",}");
+                            String s1S = extractBetween(line, "mCodecSpecific1:", ",}");
+                            int sr = 0;
+                            int lp = srParen.indexOf('(');
+                            if (lp >= 0) sr = parseFirstInt(srParen.substring(lp + 1));
+                            int b = 0;
+                            int bp = btParen.indexOf('(');
+                            if (bp >= 0) b = parseFirstInt(btParen.substring(bp + 1));
+                            if (!cn.isEmpty()) {
+                                nCodec = cn;
+                                if (!ctS.isEmpty()) nType = parseHexOrInt(ctS);
+                                if (sr > 0) nSr = sr;
+                                nSrMask = parseHexOrInt(srParen);
+                                if (b > 0) nBits = b;
+                                nBitsMask = parseHexOrInt(btParen);
+                                if (!s1S.isEmpty()) {
+                                    try { nS1 = Long.parseLong(s1S.trim()); } catch (Throwable ignored) {}
+                                }
+                            }
+                            if (line.contains("mCodecsSelectableCapabilities:[")) {
+                                List<SelectableCodec> scs = parseCapsArray(line, "mCodecsSelectableCapabilities:");
+                                if (!scs.isEmpty()) nSel = scs;
+                            }
+                            if (line.contains("mCodecsLocalCapabilities:[")) {
+                                List<SelectableCodec> lcs = parseCapsArray(line, "mCodecsLocalCapabilities:");
+                                if (!lcs.isEmpty()) nLoc = lcs;
+                            }
+                        } else if (nCodec.isEmpty() && line.contains("Current Codec:")) {
+                            String cn = line.substring(line.indexOf("Current Codec:") + 14).trim();
+                            if (!cn.isEmpty() && !"NONE".equalsIgnoreCase(cn)) nCodec = cn;
+                        } else if (line.startsWith("A2DP ") && line.contains(" State:")) {
+                            sectionValid = false;
+                        } else if (line.contains("Config: Rate=")) {
+                            sectionValid = true;
+                        } else if (sectionValid && (line.contains("LHDC quality mode") || line.contains("LDAC quality mode"))) {
+                            int col = line.indexOf(':');
+                            if (col > 0) {
+                                String qv = line.substring(col + 1).trim();
+                                if (!qv.isEmpty()) nQm = qv;
+                            }
+                        } else if (sectionValid && line.contains("transmission bitrate (Kbps)")) {
+                            int col = line.indexOf(':');
+                            if (col > 0) {
+                                String val = line.substring(col + 1).trim();
+                                if (!val.startsWith("-")) {
+                                    int k = parseFirstInt(val);
+                                    if (k >= 10000) k = k / 1000; // LHDC V5 实际以 bps 输出 (400000 -> 400)
+                                    if (k > 0) nBr = k;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (proc != null) {
+                    try { proc.destroy(); } catch (Throwable ignored) {}
+                }
+            }
+            int nLocalMax = 0;
+            for (SelectableCodec lc : nLoc) {
+                if (lc.type == nType) {
+                    nLocalMax = maxSrFromMask(lc.srMask);
+                    break;
+                }
+            }
+            codec = nCodec;
+            codecType = nType;
+            sampleRate = nSr;
+            sampleRateMask = nSrMask;
+            bits = nBits;
+            bitsMask = nBitsMask;
+            bitrateKbps = nBr;
+            codecSpecific1 = nS1;
+            qualityMode = nQm;
+            localMaxSr = nLocalMax;
+            selectable = nSel;
+            return !codec.equals(pCodec) || codecType != pType || sampleRate != pSr
+                    || bits != pBits || bitrateKbps != pBr || codecSpecific1 != pS1
+                    || !qualityMode.equals(pQm) || selectable.size() != pSelSz;
+        }
+
+        private static int highestBit(int mask, int[] order) {
+            for (int b : order) {
+                if ((mask & b) != 0) return b;
+            }
+            return 0;
+        }
+
+        // 以 system(1000) 身份直接通过 IBluetoothA2dp 切换当前耳机编码协议/采样率/位深
+        static boolean setPreferenceAsSystem(String[] args) {
+            try {
+                Class<?> sm = Class.forName("android.os.ServiceManager");
+                Object bm = Class.forName("android.bluetooth.IBluetoothManager$Stub")
+                        .getMethod("asInterface", android.os.IBinder.class)
+                        .invoke(null, sm.getMethod("getService", String.class).invoke(null, "bluetooth_manager"));
+                if (bm == null) { System.out.println("ERR_BTCODEC no_bluetooth_manager"); return false; }
+
+                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                final android.os.IBinder[] ab = new android.os.IBinder[1];
+                android.os.Binder raw = new android.os.Binder() {
+                    @Override
+                    protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) throws android.os.RemoteException {
+                        if (code == 1) {
+                            data.enforceInterface("android.bluetooth.IBluetoothProfileServiceConnection");
+                            if (data.readInt() != 0) android.content.ComponentName.CREATOR.createFromParcel(data);
+                            ab[0] = data.readStrongBinder();
+                            latch.countDown();
+                            return true;
+                        }
+                        return super.onTransact(code, data, reply, flags);
+                    }
+                };
+                Class<?> cIf = Class.forName("android.bluetooth.IBluetoothProfileServiceConnection");
+                Object conn = Class.forName("android.bluetooth.IBluetoothProfileServiceConnection$Stub")
+                        .getMethod("asInterface", android.os.IBinder.class).invoke(null, raw);
+                Boolean bound = (Boolean) bm.getClass()
+                        .getMethod("bindBluetoothProfileService", int.class, String.class, cIf)
+                        .invoke(bm, 2, "android.bluetooth.IBluetoothA2dp", conn);
+                if (!Boolean.TRUE.equals(bound) || !latch.await(3, java.util.concurrent.TimeUnit.SECONDS) || ab[0] == null) {
+                    System.out.println("ERR_BTCODEC bind_a2dp_timeout");
+                    return false;
+                }
+                try {
+                    Object a2dp = Class.forName("android.bluetooth.IBluetoothA2dp$Stub")
+                            .getMethod("asInterface", android.os.IBinder.class).invoke(null, ab[0]);
+                    int uid = android.os.Process.myUid();
+                    android.content.AttributionSource attr = new android.content.AttributionSource.Builder(uid)
+                            .setPackageName("android").build();
+                    Class<?> srr = Class.forName("com.android.bluetooth.x.com.android.modules.utils.SynchronousResultReceiver");
+
+                    Object r1 = srr.getMethod("get").invoke(null);
+                    a2dp.getClass().getMethod("getActiveDevice", android.content.AttributionSource.class, srr)
+                            .invoke(a2dp, attr, r1);
+                    Object v1 = srr.getMethod("awaitResultNoInterrupt", java.time.Duration.class)
+                            .invoke(r1, java.time.Duration.ofSeconds(3));
+                    android.bluetooth.BluetoothDevice dev = (android.bluetooth.BluetoothDevice)
+                            v1.getClass().getMethod("getValue", Object.class).invoke(v1, (Object) null);
+                    if (dev == null) { System.out.println("ERR_BTCODEC no_active_device"); return false; }
+
+                    Object r2 = srr.getMethod("get").invoke(null);
+                    a2dp.getClass().getMethod("getCodecStatus", android.bluetooth.BluetoothDevice.class,
+                            android.content.AttributionSource.class, srr).invoke(a2dp, dev, attr, r2);
+                    Object v2 = srr.getMethod("awaitResultNoInterrupt", java.time.Duration.class)
+                            .invoke(r2, java.time.Duration.ofSeconds(3));
+                    Object st = v2.getClass().getMethod("getValue", Object.class).invoke(v2, (Object) null);
+                    if (st == null) { System.out.println("ERR_BTCODEC no_codec_status"); return false; }
+
+                    Object cur = st.getClass().getMethod("getCodecConfig").invoke(st);
+                    int curType = ((Integer) cur.getClass().getMethod("getCodecType").invoke(cur)).intValue();
+                    int curSr = ((Integer) cur.getClass().getMethod("getSampleRate").invoke(cur)).intValue();
+                    int curBits = ((Integer) cur.getClass().getMethod("getBitsPerSample").invoke(cur)).intValue();
+                    int curCh = ((Integer) cur.getClass().getMethod("getChannelMode").invoke(cur)).intValue();
+                    long s1 = ((Long) cur.getClass().getMethod("getCodecSpecific1").invoke(cur)).longValue();
+                    long s2 = ((Long) cur.getClass().getMethod("getCodecSpecific2").invoke(cur)).longValue();
+                    long s3 = ((Long) cur.getClass().getMethod("getCodecSpecific3").invoke(cur)).longValue();
+                    long s4 = ((Long) cur.getClass().getMethod("getCodecSpecific4").invoke(cur)).longValue();
+
+                    int targetType = curType;
+                    int targetSr = curSr;
+                    int targetBits = curBits;
+                    long reqS1 = -1L;
+                    int[] srOrder = { 0x20, 0x10, 0x08, 0x04, 0x02, 0x01 };
+                    int[] btOrder = { 0x04, 0x02, 0x01 };
+
+                    if (args.length >= 2 && "best".equalsIgnoreCase(args[1])) {
+                        @SuppressWarnings("unchecked")
+                        List<Object> caps = (List<Object>) st.getClass().getMethod("getCodecsSelectableCapabilities").invoke(st);
+                        Object bestCap = null;
+                        int bestPrio = Integer.MIN_VALUE;
+                        if (caps != null) {
+                            for (Object c : caps) {
+                                int pr = ((Integer) c.getClass().getMethod("getCodecPriority").invoke(c)).intValue();
+                                if (pr > bestPrio) { bestPrio = pr; bestCap = c; }
+                            }
+                        }
+                        if (bestCap != null) {
+                            targetType = ((Integer) bestCap.getClass().getMethod("getCodecType").invoke(bestCap)).intValue();
+                            int srM = ((Integer) bestCap.getClass().getMethod("getSampleRate").invoke(bestCap)).intValue();
+                            int btM = ((Integer) bestCap.getClass().getMethod("getBitsPerSample").invoke(bestCap)).intValue();
+                            int hSr = highestBit(srM, srOrder);
+                            int hBt = highestBit(btM, btOrder);
+                            if (hSr > 0) targetSr = hSr;
+                            if (hBt > 0) targetBits = hBt;
+                        }
+                        if (targetType == 12 || targetType == 10 || targetType == 9) reqS1 = 32771L; // LHDC 900kbps 音质优先
+                        else if (targetType == 4) reqS1 = 1000L; // LDAC 990kbps 音质优先
+                    } else {
+                        int reqType = (args.length >= 2) ? Integer.parseInt(args[1]) : -1;
+                        int reqSr = (args.length >= 3) ? Integer.parseInt(args[2]) : 0;
+                        int reqBits = (args.length >= 4) ? Integer.parseInt(args[3]) : 0;
+                        if (args.length >= 5) reqS1 = Long.parseLong(args[4]);
+                        if (reqType >= 0) targetType = reqType;
+                        if (reqType >= 0 && reqType != curType && reqSr == 0 && reqBits == 0) {
+                            // 切换协议时自动选该协议的最高可用采样率与位深
+                            @SuppressWarnings("unchecked")
+                            List<Object> caps = (List<Object>) st.getClass().getMethod("getCodecsSelectableCapabilities").invoke(st);
+                            if (caps != null) {
+                                for (Object c : caps) {
+                                    int ct = ((Integer) c.getClass().getMethod("getCodecType").invoke(c)).intValue();
+                                    if (ct == targetType) {
+                                        int srM = ((Integer) c.getClass().getMethod("getSampleRate").invoke(c)).intValue();
+                                        int btM = ((Integer) c.getClass().getMethod("getBitsPerSample").invoke(c)).intValue();
+                                        targetSr = highestBit(srM, srOrder);
+                                        targetBits = highestBit(btM, btOrder);
+                                        break;
+                                    }
+                                }
+                            }
+                        } else {
+                            if (reqSr > 0) targetSr = reqSr;
+                            if (reqBits > 0) targetBits = reqBits;
+                        }
+                    }
+
+                    boolean sameCodec = (targetType == curType);
+                    int ch = sameCodec ? curCh : 2; // STEREO
+                    long ns1 = (reqS1 >= 0L) ? reqS1 : (sameCodec ? s1 : 0L);
+                    long ns2 = sameCodec ? s2 : 0L;
+                    long ns3 = sameCodec ? s3 : 0L;
+                    long ns4 = sameCodec ? s4 : 0L;
+
+                    Class<?> ccCls = Class.forName("android.bluetooth.BluetoothCodecConfig");
+                    Constructor<?> ccCtor = ccCls.getConstructor(
+                            int.class, int.class, int.class, int.class, int.class,
+                            long.class, long.class, long.class, long.class);
+                    Object newCfg = ccCtor.newInstance(
+                            targetType, 1000000 /* CODEC_PRIORITY_HIGHEST */,
+                            targetSr, targetBits, ch, ns1, ns2, ns3, ns4);
+                    a2dp.getClass().getMethod("setCodecConfigPreference",
+                            android.bluetooth.BluetoothDevice.class, ccCls, android.content.AttributionSource.class)
+                            .invoke(a2dp, dev, newCfg, attr);
+                    System.out.println("OK_BTCODEC type=" + targetType + " srMask=" + targetSr + " bitsMask=" + targetBits + " s1=" + ns1);
+                    return true;
+                } finally {
+                    try {
+                        bm.getClass().getMethod("unbindBluetoothProfileService", int.class, cIf).invoke(bm, 2, conn);
+                    } catch (Throwable ignored) {}
+                }
+            } catch (Throwable t) {
+                Throwable c = t.getCause() != null ? t.getCause() : t;
+                System.out.println("ERR_BTCODEC " + c.getClass().getSimpleName() + ": " + c.getMessage());
+                return false;
+            }
+        }
+    }
+
     static void writeStatusJson(EngineConfig cfg, EngineConfig effCfg, AppRule activeRule,
                                 ComputedDsp dsp, PaController pa, BaselineInfo baseline, DolbyController dolby,
+                                BtCodecProbe btCodec,
                                 boolean active, String reason, String bypassReason, int audioMode, String activeEngine,
                                 boolean nativeAvailable, boolean nativeFused,
                                 int routeType, int vol, int maxVol, int rotation) {
@@ -2896,6 +3642,7 @@ public class DynEqService {
             sb.append("  \"audioMode\": ").append(audioMode).append(",\n");
             sb.append("  \"notifyStatus\": ").append(cfg.notifyStatus).append(",\n");
             sb.append("  \"daxEnhance\": ").append(cfg.daxEnhance).append(",\n");
+            sb.append("  \"dolbySceneAuto\": ").append(cfg.dolbySceneAuto).append(",\n");
             sb.append("  \"engineMode\": \"").append(jsonEscape(cfg.engineMode)).append("\",\n");
             sb.append("  \"activeEngine\": \"").append(jsonEscape(activeEngine)).append("\",\n");
             sb.append("  \"nativeAvailable\": ").append(nativeAvailable).append(",\n");
@@ -2967,12 +3714,15 @@ public class DynEqService {
             sb.append("    \"status\": \"").append(jsonEscape(baseline.status)).append("\",\n");
             sb.append("    \"sdk\": \"").append(jsonEscape(baseline.sdk)).append("\",\n");
             sb.append("    \"sha256\": \"").append(jsonEscape(baseline.sha256)).append("\",\n");
-            sb.append("    \"daxEnhanced\": ").append(baseline.daxEnhanced).append("\n");
+            sb.append("    \"daxEnhanced\": ").append(baseline.daxEnhanced).append(",\n");
+            sb.append("    \"device\": \"").append(jsonEscape(baseline.device)).append("\",\n");
+            sb.append("    \"isXaga\": ").append(baseline.isXaga).append("\n");
             sb.append("  },\n");
 
             sb.append("  \"dolby\": {\n");
             sb.append("    \"available\": ").append(dolby.available).append(",\n");
             sb.append("    \"version\": \"").append(jsonEscape(dolby.version)).append("\",\n");
+            sb.append("    \"activeScene\": \"").append(jsonEscape(dolby.activeScene)).append("\",\n");
             sb.append("    \"dsOn\": ").append(dolby.dsOn).append(",\n");
             sb.append("    \"profile\": ").append(dolby.profile).append(",\n");
             sb.append("    \"profileName\": \"").append(jsonEscape(dolby.profileName)).append("\",\n");
@@ -2982,9 +3732,36 @@ public class DynEqService {
             sb.append("    \"vlEnabled\": ").append(dolby.vlEnabled).append(",\n");
             sb.append("    \"vlAmount\": ").append(dolby.vlAmount).append(",\n");
             sb.append("    \"svEnabled\": ").append(dolby.svEnabled).append(",\n");
+            sb.append("    \"hvEnabled\": ").append(dolby.hvEnabled).append(",\n");
             sb.append("    \"beEnabled\": ").append(dolby.beEnabled).append(",\n");
             sb.append("    \"rrEnabled\": ").append(dolby.rrEnabled).append(",\n");
             sb.append("    \"rrAmount\": ").append(dolby.rrAmount).append("\n");
+            sb.append("  },\n");
+
+            sb.append("  \"btCodec\": {\n");
+            sb.append("    \"codec\": \"").append(jsonEscape(btCodec != null ? btCodec.codec : "")).append("\",\n");
+            sb.append("    \"codecType\": ").append(btCodec != null ? btCodec.codecType : -1).append(",\n");
+            sb.append("    \"sampleRate\": ").append(btCodec != null ? btCodec.sampleRate : 0).append(",\n");
+            sb.append("    \"sampleRateMask\": ").append(btCodec != null ? btCodec.sampleRateMask : 0).append(",\n");
+            sb.append("    \"bits\": ").append(btCodec != null ? btCodec.bits : 0).append(",\n");
+            sb.append("    \"bitsMask\": ").append(btCodec != null ? btCodec.bitsMask : 0).append(",\n");
+            sb.append("    \"bitrateKbps\": ").append(btCodec != null ? btCodec.bitrateKbps : 0).append(",\n");
+            sb.append("    \"codecSpecific1\": ").append(btCodec != null ? btCodec.codecSpecific1 : 0L).append(",\n");
+            sb.append("    \"qualityMode\": \"").append(jsonEscape(btCodec != null ? btCodec.qualityMode : "")).append("\",\n");
+            sb.append("    \"localMaxSr\": ").append(btCodec != null ? btCodec.localMaxSr : 0).append(",\n");
+            sb.append("    \"lhdcModActive\": ").append(btCodec != null && btCodec.lhdcModActive).append(",\n");
+            sb.append("    \"selectable\": [");
+            if (btCodec != null && btCodec.selectable != null) {
+                for (int i = 0; i < btCodec.selectable.size(); i++) {
+                    BtCodecProbe.SelectableCodec sc = btCodec.selectable.get(i);
+                    if (i > 0) sb.append(',');
+                    sb.append("{\"type\":").append(sc.type)
+                      .append(",\"name\":\"").append(jsonEscape(sc.name)).append("\"")
+                      .append(",\"srMask\":").append(sc.srMask)
+                      .append(",\"bitsMask\":").append(sc.bitsMask).append("}");
+                }
+            }
+            sb.append("]\n");
             sb.append("  },\n");
 
             // 绘制用的采样曲线（固定返回物理上扬 1012H 与物理下扬 1216 的净频响）
@@ -3038,6 +3815,13 @@ public class DynEqService {
             System.out.println("OK_CANCEL");
             return;
         }
+        if (args != null && args.length >= 2 && "--set-bt-codec".equals(args[0])) {
+            logToFile = false;
+            quietStdout = true;
+            boolean ok = BtCodecProbe.setPreferenceAsSystem(args);
+            if (!ok) System.exit(1);
+            return;
+        }
 
         // 独立工具模式：导出已安装可启动应用列表（不抢占 service.lock，不写 service.log）
         if (args != null && args.length > 0 && "--dump-apps".equals(args[0])) {
@@ -3070,6 +3854,8 @@ public class DynEqService {
         baseline.refresh();
         final DolbyController dolby = new DolbyController();
         dolby.ensureInit();
+        final BtCodecProbe btCodec = new BtCodecProbe();
+        btCodec.checkLhdcMod();
         final StatusNotifier notifier = new StatusNotifier();
         final NativeBackend nativeFx = new NativeBackend();
         log("原生引擎探测: registered=" + nativeFx.isRegistered(true)
@@ -3129,6 +3915,11 @@ public class DynEqService {
                         || rt == TYPE_BUILTIN_SPEAKER_SAFE
                         || rt == -1);
                 boolean externalRoute = !isSpeaker;
+                if (dolby.syncRouteScene(isSpeaker, routeName(rt), cfg.dolbySceneAuto)) {
+                    dolbyChanged = true;
+                }
+                boolean isBtRoute = (rt == 8 || rt == 26 || rt == 27); // A2DP / BLE_HEADSET / BLE_SPEAKER
+                boolean btCodecChanged = btCodec.poll(isBtRoute, rt != lastRoute);
                 boolean routeOk = !cfg.forceOff && (isSpeaker || cfg.allDevices);
                 if (!cfg.forceOff && rt != lastRoute) {
                     log("路由变化 -> " + routeName(rt) + "(" + rt + ") "
@@ -3394,8 +4185,8 @@ public class DynEqService {
 
                 // 定期刷新遥测 JSON 与通知栏状态（状态变化立写，或每 2 秒更新电量/音量/PA/杜比读数）
                 long now = System.currentTimeMillis();
-                if (stateChanged || dolbyChanged || vol != lastVol || rot != lastRot || now - lastStatusMs >= 2000) {
-                    writeStatusJson(cfg, effCfg, activeRule, dsp, pa, baseline, dolby, wantActive, reason, bypassReason, audioMode,
+                if (stateChanged || dolbyChanged || btCodecChanged || vol != lastVol || rot != lastRot || now - lastStatusMs >= 2000) {
+                    writeStatusJson(cfg, effCfg, activeRule, dsp, pa, baseline, dolby, btCodec, wantActive, reason, bypassReason, audioMode,
                             activeEngine, nativeAvail, nativeFused, rt, vol, maxVol, rot);
                     notifier.update(cfg.notifyStatus, wantActive, reason, activeEngine, effCfg, dsp, dolby, rt, vol, maxVol, rot);
                     lastStatusMs = now;

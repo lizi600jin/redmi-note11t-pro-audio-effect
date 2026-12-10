@@ -6,10 +6,24 @@ SKIPUNZIP=0
 
 ui_print " "
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-ui_print "  Redmi Note 11T Pro (xaga) 扬声器音效 · v1.1"
-ui_print "  1012H 顶扬 + 1216 底扬 · 杜比 DAP 串联精校"
+ui_print "  Redmi Note 11T Pro (xaga) 扬声器音效 · v1.2"
+ui_print "  1012H 顶扬 + 1216 底扬 · 杜比外放/耳机双场景精校"
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 ui_print " "
+
+DEV_CODE="$(getprop ro.product.device 2>/dev/null | tr 'A-Z' 'a-z' | tr -dc 'a-z0-9_-')"
+[ -n "$DEV_CODE" ] || DEV_CODE="$(getprop ro.product.vendor.device 2>/dev/null | tr 'A-Z' 'a-z' | tr -dc 'a-z0-9_-')"
+IS_XAGA=0
+case "$DEV_CODE" in
+  xaga|xagapro|xagain) IS_XAGA=1 ;;
+esac
+if [ "$IS_XAGA" -eq 1 ]; then
+  ui_print "  ✓ 机型自检通过：$DEV_CODE（xaga 原生精准适配）"
+else
+  ui_print "  ⚠ 检测到当前设备为 ${DEV_CODE:-unknown}（非 xaga 机型）"
+  ui_print "    本模块扬声器声学校准按 xaga 腔体实测定制，音效不一定适配本机"
+  ui_print "    已自动切至通用兼容模式（保留 1.5ms 自研引擎、自定义 PEQ 与杜比总控）"
+fi
 
 if [ ! -f "$MODPATH/spk-eq.dex" ] || [ ! -f "$MODPATH/bin/spkeq" ]; then
   ui_print "  ✗ 安装包不完整，已终止刷入"
@@ -28,13 +42,19 @@ mkdir -p "$CONF_DIR"
 rm -f "$CONF_DIR/native_boot_pending" "$CONF_DIR/native_disabled"
 
 if [ ! -f "$CONF_DIR/engine.conf" ]; then
-  cat > "$CONF_DIR/engine.conf" <<'EOF'
-# Redmi Note 11T Pro (xaga) 扬声器音效 v1.1 配置（修改后实时无爆音生效，推荐在 WebUI 中调整）
+  DEF_PRESET="dolby_plus"
+  DEF_ASYM="1"
+  if [ "$IS_XAGA" -ne 1 ]; then
+    DEF_PRESET="balanced"
+    DEF_ASYM="0"
+  fi
+  cat > "$CONF_DIR/engine.conf" <<EOF
+# Redmi Note 11T Pro (xaga) 扬声器音效 v1.2 配置（修改后实时无爆音生效，推荐在 WebUI 中调整）
 # 底层引擎: auto=原生低延迟优先(1.5ms，串联于原厂杜比 DAP 之后) | fft=兼容模式
 engine_mode=auto
 
 # 预设: dolby_plus(杜比精校·默认) | balanced(均衡自然) | bass(澎湃低音) | punch(高能饱满) | vocal(清澈人声) | custom | slot:s<N>
-preset=dolby_plus
+preset=$DEF_PRESET
 
 # 听感响度增强: 0=柔和自然 | 1=标准增强(默认) | 2=强劲饱满
 drive=1
@@ -54,8 +74,8 @@ mbc_mode=standard
 # 智能音量补偿（小音量补厚 + 大音量防破音）: 1=开 | 0=关
 vol_adapt=1
 
-# 1012H/1216 非对称声场校准（官方 A14 杜比基线实测精校 + 跟随屏幕旋转）: 1=开 | 0=关
-asym=1
+# 1012H/1216 非对称声场校准（xaga 实测精校 + 跟随屏幕旋转；非 xaga 默认关闭）: 1=开 | 0=关
+asym=$DEF_ASYM
 
 # 竖屏/横屏双扬微调平衡（-3.0 .. +3.0 dB）
 bal_port=0.0
@@ -82,6 +102,9 @@ notify_status=1
 # 无损挂载外放增强版 dax-default.xml（仅改扬声器，蓝牙/耳机原厂不动，重启生效）: 1=开 | 0=关
 dax_enhance=1
 
+# 外放 / 蓝牙与有线耳机杜比双场景独立记忆自动切换: 1=开 | 0=关
+dolby_scene_auto=1
+
 # 三频快捷微调（-6.0 .. +6.0 dB）
 bass_trim=0.0
 mid_trim=0.0
@@ -90,7 +113,11 @@ treble_trim=0.0
 # 限幅防削波: auto=智能防破音(推荐)
 limiter=auto
 EOF
-  ui_print "  ✓ 已初始化默认配置（杜比精校 dolby_plus · 1012H+1216 非对称校准）"
+  if [ "$IS_XAGA" -eq 1 ]; then
+    ui_print "  ✓ 已初始化默认配置（杜比精校 dolby_plus · 1012H+1216 非对称校准）"
+  else
+    ui_print "  ✓ 已初始化通用兼容配置（均衡自然 balanced · 已关闭 xaga 专属腔体补偿）"
+  fi
 else
   ui_print "  ✓ 检测到已有配置，已完整保留你的设置、槽位与应用规则"
 fi
