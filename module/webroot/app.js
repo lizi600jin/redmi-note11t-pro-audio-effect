@@ -2625,7 +2625,9 @@
   }
 
   function setSeg(groupId, activeVal, confirmVal) {
-    var btns = $(groupId).querySelectorAll('.seg');
+    var grp = $(groupId);
+    if (!grp) return;
+    var btns = grp.querySelectorAll('.seg');
     for (var i = 0; i < btns.length; i++) {
       var v = btns[i].getAttribute('data-val');
       btns[i].classList.toggle('active', v === activeVal);
@@ -3064,6 +3066,17 @@
     if ($('btnDolbyReset')) {
       $('btnDolbyReset').addEventListener('click', function () {
         setDolby('reset', '', '已重置当前杜比情景参数');
+      });
+    }
+    function bindSeg(groupId, onPick) {
+      var grp = $(groupId);
+      if (!grp) return;
+      grp.addEventListener('click', function (e) {
+        var b = e.target.closest('.seg');
+        if (!b) return;
+        var v = b.getAttribute('data-val');
+        setSeg(groupId, v);
+        if (onPick) onPick(v, b);
       });
     }
     if ($('segDolbyProfile')) {
