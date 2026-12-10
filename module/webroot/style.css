@@ -1,56 +1,56 @@
 /* ==========================================================================
- * Redmi Note 11T Pro (xaga) 音效 v1.0 — MOONDROP 风格中性灰 Hi-Fi 声学调音台
- * 配色哲学：零蓝调雾面中性灰 + 莫兰迪鼠尾草玉绿 / 柔雾香槟 / 银霜铅灰曲线
+ * Redmi Note 11T Pro (xaga) 音效 v1.1 — 深海午夜蓝 × 杜比星辉蓝 Hi-Fi 声学调音台
+ * 配色哲学：深海午夜靛蓝底 + 杜比星辉蓝主曲线 / 霜银灰蓝 / 暖香槟琥珀对照（与一加 13 炭灰绿彻底区隔）
  * ========================================================================== */
 :root {
-  /* 深色主题：雾面中性炭灰（非纯黑、非黑蓝） */
-  --bg: #1b1b1d;
-  --surface: #242427;
-  --surface-2: #2e2e32;
-  --surface-3: #38383d;
-  --graph-bg: #1f1f22;
-  --legend-bg: rgba(31, 31, 34, 0.88);
-  --border: rgba(255, 255, 255, 0.085);
-  --border-strong: rgba(255, 255, 255, 0.15);
+  /* 深色主题：深海午夜蓝阶梯质感（非纯黑、非炭灰） */
+  --bg: #0b111c;
+  --surface: #121b2b;
+  --surface-2: #182438;
+  --surface-3: #20304a;
+  --graph-bg: #0d1522;
+  --legend-bg: rgba(13, 21, 34, 0.90);
+  --border: rgba(148, 190, 255, 0.105);
+  --border-strong: rgba(148, 190, 255, 0.20);
 
-  --text: #ededef;
-  --text-2: #a4a4ab;
-  --text-3: #75757d;
+  --text: #edf3fc;
+  --text-2: #96abc7;
+  --text-3: #627896;
 
-  /* 标志性黑白灰工业风主控件色 */
-  --ink: #ededef;
-  --ink-inv: #1b1b1d;
-  --ink-soft: rgba(237, 237, 239, 0.10);
-  --ink-line: rgba(237, 237, 239, 0.34);
+  /* 杜比星辉蓝主控件色 */
+  --ink: #5aa8ff;
+  --ink-inv: #081221;
+  --ink-soft: rgba(90, 168, 255, 0.15);
+  --ink-line: rgba(90, 168, 255, 0.44);
 
-  /* 声学曲线低饱和调色板（鼠尾草玉绿 + 银霜灰 + 柔雾香槟） */
-  --curve-main: #7ec4a5;
-  --curve-main-fill: rgba(126, 196, 165, 0.17);
-  --curve-main-fill-mid: rgba(126, 196, 165, 0.04);
-  --curve-node-fill: rgba(126, 196, 165, 0.13);
-  --curve-bot: #9d9da7;
-  --curve-ref: #c9b496;
-  --curve-ref-bot: rgba(201, 180, 150, 0.56);
-  --curve-ref-soft: rgba(201, 180, 150, 0.15);
+  /* 声学曲线：杜比星辉蓝（主） + 霜银蓝灰（下扬） + 暖香槟琥珀（原厂杜比对照） */
+  --curve-main: #58a8ff;
+  --curve-main-fill: rgba(88, 168, 255, 0.22);
+  --curve-main-fill-mid: rgba(88, 168, 255, 0.05);
+  --curve-node-fill: rgba(88, 168, 255, 0.16);
+  --curve-bot: #8fa8c8;
+  --curve-ref: #e2b675;
+  --curve-ref-bot: rgba(226, 182, 117, 0.56);
+  --curve-ref-soft: rgba(226, 182, 117, 0.15);
 
-  /* 克制语义色 */
-  --sage: #7ec4a5;
-  --sage-soft: rgba(126, 196, 165, 0.14);
-  --sage-line: rgba(126, 196, 165, 0.42);
-  --sand: #c9b496;
-  --sand-soft: rgba(201, 180, 150, 0.14);
-  --sand-line: rgba(201, 180, 150, 0.42);
-  --rose: #d47a7e;
-  --rose-soft: rgba(212, 122, 126, 0.14);
-  --rose-line: rgba(212, 122, 126, 0.42);
+  /* 语义色：星辉蓝激活 + 香槟琥珀对照 + 柔珊瑚红警示 */
+  --sage: #58a8ff;
+  --sage-soft: rgba(88, 168, 255, 0.15);
+  --sage-line: rgba(88, 168, 255, 0.45);
+  --sand: #e2b675;
+  --sand-soft: rgba(226, 182, 117, 0.14);
+  --sand-line: rgba(226, 182, 117, 0.42);
+  --rose: #f07b8a;
+  --rose-soft: rgba(240, 123, 138, 0.14);
+  --rose-line: rgba(240, 123, 138, 0.42);
 
-  /* 画布网格 */
-  --grid-major: rgba(255, 255, 255, 0.10);
-  --grid-minor: rgba(255, 255, 255, 0.045);
-  --grid-zero: rgba(255, 255, 255, 0.24);
-  --fader-track: rgba(255, 255, 255, 0.13);
-  --shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
-  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.42);
+  /* 画布网格与玻璃高光投影 */
+  --grid-major: rgba(148, 190, 255, 0.11);
+  --grid-minor: rgba(148, 190, 255, 0.045);
+  --grid-zero: rgba(148, 190, 255, 0.26);
+  --fader-track: rgba(148, 190, 255, 0.15);
+  --shadow: 0 4px 18px rgba(3, 8, 18, 0.34), inset 0 1px 0 rgba(168, 208, 255, 0.06);
+  --shadow-pop: 0 14px 36px rgba(2, 6, 16, 0.58);
   --radius: 16px;
 }
 
@@ -116,6 +116,12 @@ html, body {
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+:root:not([data-theme="light"]) body {
+  background:
+    radial-gradient(ellipse 92% 38% at 50% -4%, rgba(62, 148, 255, 0.13), transparent 72%),
+    var(--bg);
+  background-attachment: fixed;
 }
 html.theme-anim, html.theme-anim body {
   transition: background 0.18s ease, color 0.18s ease;
@@ -204,7 +210,13 @@ html.theme-anim, html.theme-anim body {
   color: var(--sand);
 }
 .power-btn { padding: 0 13px; }
-.power-btn.on { background: var(--sage-soft); border-color: var(--sage-line); color: var(--sage); }
+.power-btn.on {
+  background: var(--sage-soft);
+  border-color: var(--sage-line);
+  color: var(--sage);
+  box-shadow: 0 0 14px rgba(88, 168, 255, 0.18);
+}
+[data-theme="light"] .power-btn.on { box-shadow: none; }
 .power-btn.off { background: var(--rose-soft); border-color: var(--rose-line); color: var(--rose); }
 .icon-btn:active, .ab-btn:active, .power-btn:active { transform: scale(0.95); }
 
@@ -395,6 +407,9 @@ html.theme-anim, html.theme-anim body {
   overflow: hidden;
   touch-action: pan-y;
   user-select: none;
+}
+:root:not([data-theme="light"]) .canvas-stage {
+  box-shadow: inset 0 1px 0 rgba(148, 190, 255, 0.08), inset 0 0 28px rgba(4, 10, 22, 0.42);
 }
 #eqCanvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
 
